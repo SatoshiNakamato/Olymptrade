@@ -7,6 +7,8 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 
+import pandas as pd
+
 from .data import fetch_closed_candles, MarketDataError
 from .strategy import evaluate
 
