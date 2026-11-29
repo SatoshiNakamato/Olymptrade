@@ -34,8 +34,9 @@ def _send(signal_data):
     recipient = os.environ.get("ALERT_TO", "Ineed2pnaga@gmail.com")
     if not sender or not password or not recipient:
         raise RuntimeError("Missing GMAIL_SENDER, GMAIL_APP_PASSWORD or ALERT_TO environment variable")
+    action = "UP" if signal_data["action"] == "BUY" else "DOWN"
     msg = EmailMessage()
-    msg["Subject"] = f"{signal_data['action']} EUR/USD | 5-minute binary signal"
+    msg["Subject"] = f"{action} EUR/USD | 5-minute binary signal"
     msg["From"], msg["To"] = sender, recipient
     msg.set_content(
         f"EUR/USD {signal_data['action']} SIGNAL — ALERT ONLY\n\n"
@@ -98,9 +99,10 @@ def main():
                 if age > 60:
                     log(f"SIGNAL_REJECTED_LATE direction={result['action']} candle={candle} delay_seconds={int(age)}")
                 else:
+                    result["suggested_expiry_seconds"] = max(60, 300 - int(max(0, age)))
                     _send(result)
                     last_candle = candle
-                    log(f"SIGNAL_EMAIL_SENT direction={result['action']} candle={candle} alert_delay_seconds={max(0,int(age))}")
+                    log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action'] == 'BUY' else 'DOWN'} candle={candle} alert_delay_seconds={max(0,int(age))} suggested_expiry_seconds={result['suggested_expiry_seconds']}")
             else:
                 log(f"NO_SIGNAL reason={result.get('reason','already_alerted_for_candle')}")
         except (MarketDataError, Exception) as exc:
