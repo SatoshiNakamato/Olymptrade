@@ -39,9 +39,9 @@ def _send(signal_data):
     msg["Subject"] = f"{action} EUR/USD | 5-minute binary signal"
     msg["From"], msg["To"] = sender, recipient
     msg.set_content(
-        f"EUR/USD {signal_data['action']} SIGNAL — ALERT ONLY\n\n"
-        f"Direction: {signal_data['action']}\n"
-        f"Chart: 5-minute candles\nIntended expiry: 5 minutes\n"
+        f"EUR/USD {action} SIGNAL — ALERT ONLY\n\n"
+        f"Direction: {action}\n"
+        f"Chart: 5-minute candles\nSuggested expiry to align with next candle close: {signal_data.get('suggested_expiry_seconds', 300)} seconds\n"
         f"Completed candle (UTC): {signal_data['candle_time']}\n"
         f"Alert generated (UTC): {signal_data['signal_time']}\n"
         f"Entry window ends (UTC): {signal_data['entry_window_end']}\n"
