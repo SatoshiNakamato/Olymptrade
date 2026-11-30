@@ -4,6 +4,7 @@ import os
 import tempfile
 from datetime import datetime, timezone
 from binary_signal_bot.strategy import evaluate, _ema, _rsi
+from binary_signal_bot.strict_strategy import evaluate_strict, _atr
 from binary_signal_bot.worker import _in_scan_window, _seconds_until_start, _market_is_open, _load_last_candle, _save_last_candle
 
 class BinarySignalBotTests(unittest.TestCase):
@@ -18,6 +19,11 @@ class BinarySignalBotTests(unittest.TestCase):
 
     def test_insufficient_history_fails_closed(self):
         self.assertEqual(evaluate([], [])["action"], "WAIT")
+        self.assertEqual(evaluate_strict([], [])["action"], "WAIT")
+
+    def test_atr_is_positive_for_valid_ohlc(self):
+        rows = [{"open": 1.0 + i * 0.001, "high": 1.01 + i * 0.001, "low": 0.99 + i * 0.001, "close": 1.005 + i * 0.001} for i in range(20)]
+        self.assertGreater(_atr(rows)[-1], 0)
 
     def test_ema_and_rsi_are_standard_library_only(self):
         values = [float(i) for i in range(1, 80)]
