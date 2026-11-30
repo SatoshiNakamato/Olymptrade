@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 from binary_signal_bot.strategy import evaluate, _ema, _rsi
 from binary_signal_bot.strict_strategy import evaluate_strict, _atr, _within_entry_distance
-from binary_signal_bot.worker import _in_scan_window, _seconds_until_start, _market_is_open, _load_last_candle, _save_last_candle
+from binary_signal_bot.worker import _in_scan_window, _seconds_until_start, _market_is_open, _load_last_candle, _save_last_candle, _send
 
 class BinarySignalBotTests(unittest.TestCase):
     def test_last_emailed_candle_survives_worker_restart(self):
@@ -152,6 +152,51 @@ class BinarySignalBotTests(unittest.TestCase):
         seconds = _seconds_until_start(saturday)
         monday_start = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
         self.assertEqual(seconds, (monday_start - saturday).total_seconds())
+
+
+    def test_call_up_email_has_short_subject_candle_color_and_remaining_time(self):
+        signal_data = {
+            "action": "BUY",
+            "candle_time": "2026-11-30T10:25:00+00:00",
+            "candle_color": "GREEN",
+            "suggested_expiry_seconds": 265,
+            "ema20_5m": 1.09000, "ema50_5m": 1.08950,
+            "ema20_15m": 1.08980, "ema50_15m": 1.08900,
+        }
+        with patch.dict(os.environ, {
+            "GMAIL_SENDER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": "test-password",
+            "ALERT_TO": "recipient@example.com",
+        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
+            _send(signal_data)
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        body = message.get_content()
+        self.assertEqual(message["Subject"], "Call Up")
+        self.assertIn("Previous candle: GREEN", body)
+        self.assertIn("Time remaining: 4 min 25 sec", body)
+        self.assertIn("5m EMA20: 1.09000", body)
+        self.assertNotIn("RSI(14)", body)
+        self.assertNotIn("ALERT ONLY", body)
+
+    def test_call_down_email_has_short_subject_and_red_candle(self):
+        signal_data = {
+            "action": "SELL",
+            "candle_time": "2026-11-30T10:25:00+00:00",
+            "candle_color": "RED",
+            "suggested_expiry_seconds": 205,
+            "ema20_5m": 1.09000, "ema50_5m": 1.09050,
+            "ema20_15m": 1.09020, "ema50_15m": 1.09100,
+        }
+        with patch.dict(os.environ, {
+            "GMAIL_SENDER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": "test-password",
+            "ALERT_TO": "recipient@example.com",
+        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
+            _send(signal_data)
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual(message["Subject"], "Call Down")
+        self.assertIn("Previous candle: RED", message.get_content())
+        self.assertIn("Time remaining: 3 min 25 sec", message.get_content())
 
 if __name__ == "__main__":
     unittest.main()
