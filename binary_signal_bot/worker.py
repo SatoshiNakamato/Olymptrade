@@ -56,7 +56,7 @@ def _save_last_candle(candle, path=STATE_FILE):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump({"last_emailed_candle": candle}, handle)
-            handle.write("\\n")
+            handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
@@ -119,7 +119,8 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     log("EURUSD_BINARY_BOT_STARTED symbol=EUR/USD start_time=11:30_IST weekdays=true friday_session_continues_until_new_york_17:00=true poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
-    last_candle = None
+    last_candle = _load_last_candle()
+    log(f"DEDUPE_STATE_LOADED last_emailed_candle={last_candle or 'none'}")
     while not STOP:
         now = datetime.now(timezone.utc)
         if not _in_scan_window(now):
@@ -144,6 +145,7 @@ def main():
                 else:
                     result["suggested_expiry_seconds"] = max(1, 300 - max(0, int(age)))
                     _send(result)
+                    _save_last_candle(candle)
                     last_candle = candle
                     log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} candle={candle} alert_delay_seconds={max(0,int(age))} suggested_expiry_seconds={result['suggested_expiry_seconds']}")
             else:
