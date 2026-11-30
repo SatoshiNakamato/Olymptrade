@@ -4,7 +4,6 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 from .data import fetch_closed_candles
-from .strategy import evaluate
 from .strict_strategy import evaluate_strict
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -135,9 +134,8 @@ def main():
             m5 = fetch_closed_candles("5m", 288)
             m15 = fetch_closed_candles("15m", 192)
             scan_time = datetime.now(timezone.utc)
-            result = evaluate(m5, m15, now=scan_time)
-            strict_result = evaluate_strict(m5, m15, now=scan_time)
-            log(f"STRICT_SHADOW action={strict_result.get('action')} reason={strict_result.get('reason')} candle={strict_result.get('candle_time', 'none')}")
+            result = evaluate_strict(m5, m15, now=scan_time)
+            log(f"STRICT_LIVE action={result.get('action')} reason={result.get('reason')} candle={result.get('candle_time', 'none')}")
             candle = result.get("candle_time")
             if result.get("action") in {"BUY", "SELL"} and candle and candle != last_candle:
                 candle_dt = datetime.fromisoformat(candle.replace("Z", "+00:00"))
