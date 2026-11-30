@@ -1,9 +1,18 @@
 import unittest
 from datetime import datetime, timezone
 from binary_signal_bot.strategy import evaluate, _ema, _rsi
-from binary_signal_bot.worker import _in_scan_window, _seconds_until_start, _market_is_open
+from binary_signal_bot.worker import _in_scan_window, _seconds_until_start, _market_is_open, _load_last_candle, _save_last_candle
 
 class BinarySignalBotTests(unittest.TestCase):
+    def test_last_emailed_candle_survives_worker_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            self.assertIsNone(_load_last_candle(path))
+            _save_last_candle("2026-11-30T06:00:00+00:00", path)
+            with open(path, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle)["last_emailed_candle"], "2026-11-30T06:00:00+00:00")
+            self.assertEqual(_load_last_candle(path), "2026-11-30T06:00:00+00:00")
+
     def test_insufficient_history_fails_closed(self):
         self.assertEqual(evaluate([], [])["action"], "WAIT")
 
