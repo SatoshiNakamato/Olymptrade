@@ -91,12 +91,13 @@ class BinarySignalBotTests(unittest.TestCase):
             e50_5 = [2.0] * 80
             rsi = [41.0] * 79 + [40.0]
 
-        # Candle colour is informational only. Keep the close near the
-        # directional extreme while allowing the body colour to disagree.
-        if candle_color == "RED" and direction == "BUY":
-            m5[-1]["open"] = entry_close + 0.005
-        elif candle_color == "GREEN" and direction == "SELL":
-            m5[-1]["open"] = entry_close - 0.005
+        # Candle colour is informational only. Keep OHLC valid and allow either body colour.
+        m5[-1].update({
+            "high": entry_close + 0.01,
+            "low": entry_close - 0.01,
+            "close": entry_close,
+            "open": entry_close - 0.005 if candle_color == "GREEN" else entry_close + 0.005,
+        })
 
         now = base + timedelta(days=2)
         with (
@@ -126,13 +127,19 @@ class BinarySignalBotTests(unittest.TestCase):
         result = self._run_strict_with_mocked_indicators("SELL", 0.8)
         self.assertEqual(result["action"], "SELL")
 
-    def test_buy_signal_allows_red_previous_candle(self):
-        result = self._run_strict_with_mocked_indicators("BUY", 2.2, candle_color="RED")
-        self.assertEqual(result["action"], "BUY")
+    def test_buy_signal_allows_both_previous_candle_colours(self):
+        for color in ("GREEN", "RED"):
+            with self.subTest(previous_candle=color):
+                result = self._run_strict_with_mocked_indicators("BUY", 2.2, candle_color=color)
+                self.assertEqual(result["action"], "BUY")
+                self.assertEqual(result["candle_color"], color)
 
-    def test_sell_signal_allows_green_previous_candle(self):
-        result = self._run_strict_with_mocked_indicators("SELL", 0.8, candle_color="GREEN")
-        self.assertEqual(result["action"], "SELL")
+    def test_sell_signal_allows_both_previous_candle_colours(self):
+        for color in ("GREEN", "RED"):
+            with self.subTest(previous_candle=color):
+                result = self._run_strict_with_mocked_indicators("SELL", 0.8, candle_color=color)
+                self.assertEqual(result["action"], "SELL")
+                self.assertEqual(result["candle_color"], color)
 
     def test_ema_and_rsi_are_standard_library_only(self):
         values = [float(i) for i in range(1, 80)]
