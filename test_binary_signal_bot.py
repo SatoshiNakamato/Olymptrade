@@ -1,4 +1,7 @@
 import unittest
+import json
+import os
+import tempfile
 from datetime import datetime, timezone
 from binary_signal_bot.strategy import evaluate, _ema, _rsi
 from binary_signal_bot.worker import _in_scan_window, _seconds_until_start, _market_is_open, _load_last_candle, _save_last_candle
