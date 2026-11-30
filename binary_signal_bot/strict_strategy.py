@@ -69,14 +69,14 @@ def evaluate_strict(m5, m15, now=None):
         pullback = any(row["low"] <= e20_5[i] + 0.15 * atr5[i] for i, row in enumerate(m5[-4:-1], start=len(m5)-4))
         rsi_ok = 56 <= rsi[-1] <= 64 and rsi[-1] > rsi[-2]
         close_position = (last["close"] - last["low"]) / max(last["high"] - last["low"], 1e-12)
-        candle_ok = last["close"] > last["open"] and close_position >= 0.75
+        candle_ok = close_position >= 0.75
         not_extended = _within_entry_distance(last["close"], e20_5[-1], atr5[-1])
     else:
         aligned = e20_5[-1] < e50_5[-1] and e20_5[-1] < e20_5[-5]
         pullback = any(row["high"] >= e20_5[i] - 0.15 * atr5[i] for i, row in enumerate(m5[-4:-1], start=len(m5)-4))
         rsi_ok = 36 <= rsi[-1] <= 44 and rsi[-1] < rsi[-2]
         close_position = (last["close"] - last["low"]) / max(last["high"] - last["low"], 1e-12)
-        candle_ok = last["close"] < last["open"] and close_position <= 0.25
+        candle_ok = close_position <= 0.25
         not_extended = _within_entry_distance(last["close"], e20_5[-1], atr5[-1])
     candle_range = last["high"] - last["low"]
     if not aligned:
