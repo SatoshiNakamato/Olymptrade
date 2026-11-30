@@ -85,14 +85,14 @@ def _send(signal_data):
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
     color = signal_data.get("candle_color", "UNKNOWN")
     msg.set_content(
-        f"EUR/USD — CALL {action}\\n\\n"
-        f"Previous candle: {color}\\n"
-        f"Candle closed (IST): {candle_clock}\\n"
-        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\\n\\n"
-        f"5m EMA20: {signal_data['ema20_5m']:.5f}\\n"
-        f"5m EMA50: {signal_data['ema50_5m']:.5f}\\n\\n"
-        f"15m EMA20: {signal_data['ema20_15m']:.5f}\\n"
-        f"15m EMA50: {signal_data['ema50_15m']:.5f}\\n\\n"
+        f"EUR/USD — CALL {action}\n\n"
+        f"Previous candle: {color}\n"
+        f"Candle closed (IST): {candle_clock}\n"
+        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\n\n"
+        f"5m EMA20: {signal_data['ema20_5m']:.5f}\n"
+        f"5m EMA50: {signal_data['ema50_5m']:.5f}\n\n"
+        f"15m EMA20: {signal_data['ema20_15m']:.5f}\n"
+        f"15m EMA50: {signal_data['ema50_15m']:.5f}\n\n"
         "Check the LIVE Olymptrade EUR/USD quote before acting."
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
