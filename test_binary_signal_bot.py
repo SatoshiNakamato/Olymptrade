@@ -173,7 +173,7 @@ class BinarySignalBotTests(unittest.TestCase):
         signal_data = {
             "action": "BUY",
             "candle_time": "2026-11-30T10:25:00+00:00",
-            "candle_color": "GREEN",
+            "candle_color": "RED",
             "suggested_expiry_seconds": 265,
             "ema20_5m": 1.09000, "ema50_5m": 1.08950,
             "ema20_15m": 1.08980, "ema50_15m": 1.08900,
@@ -187,7 +187,7 @@ class BinarySignalBotTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
         self.assertEqual(message["Subject"], "Call Up")
-        self.assertIn("Previous candle: GREEN", body)
+        self.assertIn("Previous candle: RED", body)
         self.assertIn("Time remaining: 4 min 25 sec", body)
         self.assertIn("5m EMA20: 1.09000", body)
         self.assertNotIn("RSI(14)", body)
@@ -197,7 +197,7 @@ class BinarySignalBotTests(unittest.TestCase):
         signal_data = {
             "action": "SELL",
             "candle_time": "2026-11-30T10:25:00+00:00",
-            "candle_color": "RED",
+            "candle_color": "GREEN",
             "suggested_expiry_seconds": 205,
             "ema20_5m": 1.09000, "ema50_5m": 1.09050,
             "ema20_15m": 1.09020, "ema50_15m": 1.09100,
@@ -210,7 +210,7 @@ class BinarySignalBotTests(unittest.TestCase):
             _send(signal_data)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         self.assertEqual(message["Subject"], "Call Down")
-        self.assertIn("Previous candle: RED", message.get_content())
+        self.assertIn("Previous candle: GREEN", message.get_content())
         self.assertIn("Time remaining: 3 min 25 sec", message.get_content())
 
 if __name__ == "__main__":
