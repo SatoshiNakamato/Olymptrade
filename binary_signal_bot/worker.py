@@ -1,5 +1,5 @@
 """Standalone EUR/USD binary signal email worker. Alert-only; no broker execution."""
-import os, signal, smtplib, time
+import json, os, signal, smtplib, tempfile, time
 from datetime import datetime, time as clock_time, timedelta, timezone
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
@@ -13,6 +13,7 @@ POLL_SECONDS = 20
 SCAN_START = clock_time(11, 30)
 FX_FRIDAY_CLOSE = clock_time(17, 0)
 FX_SUNDAY_OPEN = clock_time(17, 5)
+STATE_FILE = os.environ.get("EURUSD_STATE_FILE", ".eurusd_binary_state.json")
 
 def log(message):
     print(f"[{datetime.now(IST).isoformat(timespec='seconds')}] {message}", flush=True)
@@ -34,6 +35,37 @@ def _market_is_open(now):
     if weekday == 6:
         return local_time >= FX_SUNDAY_OPEN
     return False
+
+def _load_last_candle(path=STATE_FILE):
+    """Load the last emailed candle so a worker restart does not resend it."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            state = json.load(handle)
+        value = state.get("last_emailed_candle") if isinstance(state, dict) else None
+        return value if isinstance(value, str) else None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError) as exc:
+        log(f"STATE_LOAD_WARNING {type(exc).__name__}: starting without persisted dedupe state")
+        return None
+
+def _save_last_candle(candle, path=STATE_FILE):
+    """Atomically persist a successfully emailed candle."""
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, temporary = tempfile.mkstemp(prefix=".eurusd-state-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump({"last_emailed_candle": candle}, handle)
+            handle.write("\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 def _send(signal_data):
     sender, password = os.environ.get("GMAIL_SENDER"), os.environ.get("GMAIL_APP_PASSWORD")
