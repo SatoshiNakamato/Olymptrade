@@ -72,9 +72,11 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt pandas  # pandas is needed only by legacy scanner tests
       - name: Check Python syntax
         run: python -m compileall -q .
+      - name: Test standalone EUR/USD binary signal bot
+        run: python -m unittest -v test_binary_signal_bot.py
       - name: Test stale and future market candle rejection
         run: python -m unittest -v test_market_data.py
       - name: Test selected market entry-session gates
