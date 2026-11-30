@@ -68,15 +68,11 @@ def evaluate_strict(m5, m15, now=None):
         aligned = e20_5[-1] > e50_5[-1] and e20_5[-1] > e20_5[-5]
         pullback = any(row["low"] <= e20_5[i] + 0.15 * atr5[i] for i, row in enumerate(m5[-4:-1], start=len(m5)-4))
         rsi_ok = 56 <= rsi[-1] <= 64 and rsi[-1] > rsi[-2]
-        close_position = (last["close"] - last["low"]) / max(last["high"] - last["low"], 1e-12)
-        candle_ok = close_position >= 0.75
         not_extended = _within_entry_distance(last["close"], e20_5[-1], atr5[-1])
     else:
         aligned = e20_5[-1] < e50_5[-1] and e20_5[-1] < e20_5[-5]
         pullback = any(row["high"] >= e20_5[i] - 0.15 * atr5[i] for i, row in enumerate(m5[-4:-1], start=len(m5)-4))
         rsi_ok = 36 <= rsi[-1] <= 44 and rsi[-1] < rsi[-2]
-        close_position = (last["close"] - last["low"]) / max(last["high"] - last["low"], 1e-12)
-        candle_ok = close_position <= 0.25
         not_extended = _within_entry_distance(last["close"], e20_5[-1], atr5[-1])
     candle_range = last["high"] - last["low"]
     if not aligned:
@@ -85,8 +81,6 @@ def evaluate_strict(m5, m15, now=None):
         return {"action": "WAIT", "reason": "Strict mode: 5m EMA spread outside quality range"}
     if not pullback:
         return {"action": "WAIT", "reason": "Strict mode: no recent 5m EMA20 pullback"}
-    if not candle_ok:
-        return {"action": "WAIT", "reason": "Strict mode: confirmation candle lacks strong directional close"}
     if not rsi_ok:
         return {"action": "WAIT", "reason": "Strict mode: RSI momentum outside preferred range"}
     if not not_extended:
@@ -104,5 +98,5 @@ def evaluate_strict(m5, m15, now=None):
         "expiry_minutes": 5, "rsi": round(rsi[-1], 2),
         "ema20_5m": e20_5[-1], "ema50_5m": e50_5[-1],
         "ema20_15m": e20_15[-1], "ema50_15m": e50_15[-1],
-        "reason": "STRICT: strong 15m trend; 5m EMA20 pullback; directional candle close; RSI, ATR and extension filters passed"
+        "reason": "STRICT: strong 15m trend; 5m EMA20 pullback; RSI, ATR and extension filters passed; previous candle colour is informational only"
     }
