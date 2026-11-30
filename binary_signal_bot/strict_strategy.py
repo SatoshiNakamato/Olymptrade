@@ -1,4 +1,4 @@
-"""Strict EUR/USD 15m trend + 5m pullback strategy; shadow-tested before activation."""
+"""Live strict EUR/USD 15m trend + 5m pullback strategy for alert generation."""
 from datetime import datetime, timezone, timedelta
 from .strategy import _ema, _rsi
 
