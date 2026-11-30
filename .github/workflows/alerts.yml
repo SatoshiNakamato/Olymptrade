@@ -72,7 +72,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - name: Install dependencies
-        run: pip install -r requirements.txt pandas  # pandas is needed only by legacy scanner tests
+        run: pip install -r requirements.txt pandas requests  # legacy scanner tests need these; EUR/USD bot remains standard-library-only
       - name: Check Python syntax
         run: python -m compileall -q .
       - name: Test standalone EUR/USD binary signal bot
