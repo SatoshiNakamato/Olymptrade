@@ -1,18 +1,23 @@
-"""Standard-library EUR/USD OHLC reader; rejects incomplete/stale candles."""
+"""Standard-library EUR/USD OHLC reader; rejects incomplete, stale and gapped candles."""
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 import json
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
 BASE_URL = "https://biquote.io/api/EURUSD/ohlc"
+NEW_YORK = ZoneInfo("America/New_York")
+RECENT_GAP_CHECK_CANDLES = 20
+FRESHNESS_GRACE_SECONDS = 90
+
 
 class MarketDataError(RuntimeError):
     pass
 
+
 def _parse_time(value):
     if isinstance(value, (int, float)):
-        # Support Unix seconds or milliseconds.
         stamp = value / 1000 if value > 10_000_000_000 else value
         return datetime.fromtimestamp(stamp, timezone.utc)
     if not isinstance(value, str):
@@ -21,6 +26,38 @@ def _parse_time(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def _fx_market_is_open(stamp):
+    """Approximate global spot-FX session using the New York clock."""
+    local = stamp.astimezone(NEW_YORK)
+    weekday = local.weekday()
+    clock = local.time().replace(tzinfo=None)
+    if weekday < 4:
+        return True
+    if weekday == 4:
+        return clock < datetime.strptime("17:00", "%H:%M").time()
+    if weekday == 6:
+        return clock >= datetime.strptime("17:05", "%H:%M").time()
+    return False
+
+
+def _validate_recent_continuity(rows, minutes):
+    """Reject missing candles during open FX hours; allow the weekend closure."""
+    recent = rows[-RECENT_GAP_CHECK_CANDLES:]
+    step = timedelta(minutes=minutes)
+    for previous, current in zip(recent, recent[1:]):
+        expected = previous["datetime"] + step
+        if current["datetime"] - expected > timedelta(days=7):
+            raise MarketDataError("Recent candle history has a gap longer than 7 days")
+        while expected < current["datetime"]:
+            if _fx_market_is_open(expected):
+                raise MarketDataError(
+                    f"Missing {minutes}m candle during FX market hours near "
+                    f"{expected.isoformat()}"
+                )
+            expected += step
+
 
 def fetch_closed_candles(interval: str, limit: int):
     if interval not in {"5m", "15m"}:
@@ -59,6 +96,11 @@ def fetch_closed_candles(interval: str, limit: int):
         raise MarketDataError(f"Only {len(rows)} valid completed {interval} candles; insufficient history")
     minutes = 5 if interval == "5m" else 15
     age = datetime.now(timezone.utc) - (rows[-1]["datetime"] + timedelta(minutes=minutes))
-    if age < timedelta(seconds=-30) or age > timedelta(minutes=minutes * 2):
-        raise MarketDataError(f"Latest completed {interval} candle is not fresh ({age.total_seconds():.0f}s since close)")
+    max_age = timedelta(minutes=minutes, seconds=FRESHNESS_GRACE_SECONDS)
+    if age < timedelta(seconds=-30) or age > max_age:
+        raise MarketDataError(
+            f"Latest completed {interval} candle is not fresh "
+            f"({age.total_seconds():.0f}s since close; maximum {max_age.total_seconds():.0f}s)"
+        )
+    _validate_recent_continuity(rows, minutes)
     return rows[-limit:]

@@ -74,23 +74,26 @@ def _send(signal_data):
         raise RuntimeError("Missing GMAIL_SENDER, GMAIL_APP_PASSWORD or ALERT_TO environment variable")
     action = "UP" if signal_data["action"] == "BUY" else "DOWN"
     msg = EmailMessage()
-    msg["Subject"] = f"{action} EUR/USD | 5-minute binary signal"
+    msg["Subject"] = "Call Up" if action == "UP" else "Call Down"
     msg["From"], msg["To"] = sender, recipient
+    candle_close = datetime.fromisoformat(
+        signal_data["candle_time"].replace("Z", "+00:00")
+    ) + timedelta(minutes=5)
+    candle_close_ist = candle_close.astimezone(IST)
+    candle_clock = candle_close_ist.strftime("%I:%M:%S %p").lstrip("0")
+    remaining = signal_data["suggested_expiry_seconds"]
+    remaining_minutes, remaining_seconds = divmod(remaining, 60)
+    color = signal_data.get("candle_color", "UNKNOWN")
     msg.set_content(
-        f"EUR/USD {action} SIGNAL — ALERT ONLY\n\nDirection: {action}\n"
-        "Price feed: external Biquote feed; exact match to Olymptrade live chart is NOT verified.\n"
-        "Chart: 5-minute; trend filter: 15-minute\n"
-        f"Suggested remaining expiry: {signal_data['suggested_expiry_seconds']} seconds\n"
-        f"Completed candle (UTC): {signal_data['candle_time']}\n"
-        f"Alert generated (UTC): {signal_data['signal_time']}\n"
-        f"Entry window ends (UTC): {signal_data['entry_window_end']}\n"
-        f"RSI(14): {signal_data['rsi']}\n"
-        f"5m EMA20/EMA50: {signal_data['ema20_5m']:.5f} / {signal_data['ema50_5m']:.5f}\n"
-        f"15m EMA20/EMA50: {signal_data['ema20_15m']:.5f} / {signal_data['ema50_15m']:.5f}\n\n"
-        f"Confirmation: {signal_data['reason']}\n\n"
-        "Before acting, compare the direction and current quote with Olymptrade's LIVE EUR/USD chart (not EUR/USD OTC). "
-        "Do not use this alert if the live asset is closed or the prices disagree. "
-        "This alert does not place trades or increase stake."
+        f"EUR/USD — CALL {action}\n\n"
+        f"Previous candle: {color}\n"
+        f"Candle closed (IST): {candle_clock}\n"
+        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\n\n"
+        f"5m EMA20: {signal_data['ema20_5m']:.5f}\n"
+        f"5m EMA50: {signal_data['ema50_5m']:.5f}\n\n"
+        f"15m EMA20: {signal_data['ema20_15m']:.5f}\n"
+        f"15m EMA50: {signal_data['ema50_15m']:.5f}\n\n"
+        "Check the LIVE Olymptrade EUR/USD quote before acting."
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(sender, password)
@@ -140,12 +143,12 @@ def main():
             if result.get("action") in {"BUY", "SELL"} and candle and candle != last_candle:
                 candle_dt = datetime.fromisoformat(candle.replace("Z", "+00:00"))
                 age = (datetime.now(timezone.utc) - candle_dt).total_seconds() - 300
-                if age > 60:
-                    log(f"SIGNAL_REJECTED_LATE direction={result['action']} candle={candle} delay_seconds={int(age)}")
+                if age >= 300:
+                    log(f"SIGNAL_EXPIRED direction={result['action']} candle={candle} age_seconds={int(age)}")
                 elif age < -5:
                     log(f"SIGNAL_REJECTED_EARLY candle={candle}")
                 else:
-                    result["suggested_expiry_seconds"] = max(1, 300 - max(0, int(age)))
+                    result["suggested_expiry_seconds"] = max(0, 300 - max(0, int(age)))
                     _send(result)
                     _save_last_candle(candle)
                     last_candle = candle
