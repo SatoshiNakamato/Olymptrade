@@ -43,7 +43,7 @@ class BinarySignalBotTests(unittest.TestCase):
         self.assertFalse(_within_entry_distance(1.1000, 1.1000, 0))
         self.assertFalse(_within_entry_distance(1.1000, 1.1000, -0.001))
 
-    def _run_strict_with_mocked_indicators(self, direction, entry_close):
+    def _run_strict_with_mocked_indicators(self, direction, entry_close, candle_color=None):
         base = datetime(2026, 11, 30, tzinfo=timezone.utc)
 
         m5 = [
@@ -91,6 +91,13 @@ class BinarySignalBotTests(unittest.TestCase):
             e50_5 = [2.0] * 80
             rsi = [41.0] * 79 + [40.0]
 
+        # Candle colour is informational only. Keep the close near the
+        # directional extreme while allowing the body colour to disagree.
+        if candle_color == "RED" and direction == "BUY":
+            m5[-1]["open"] = entry_close + 0.005
+        elif candle_color == "GREEN" and direction == "SELL":
+            m5[-1]["open"] = entry_close - 0.005
+
         now = base + timedelta(days=2)
         with (
             patch("binary_signal_bot.strict_strategy._ema",
@@ -117,6 +124,14 @@ class BinarySignalBotTests(unittest.TestCase):
 
     def test_strict_evaluator_accepts_sell_within_entry_distance(self):
         result = self._run_strict_with_mocked_indicators("SELL", 0.8)
+        self.assertEqual(result["action"], "SELL")
+
+    def test_buy_signal_allows_red_previous_candle(self):
+        result = self._run_strict_with_mocked_indicators("BUY", 2.2, candle_color="RED")
+        self.assertEqual(result["action"], "BUY")
+
+    def test_sell_signal_allows_green_previous_candle(self):
+        result = self._run_strict_with_mocked_indicators("SELL", 0.8, candle_color="GREEN")
         self.assertEqual(result["action"], "SELL")
 
     def test_ema_and_rsi_are_standard_library_only(self):
