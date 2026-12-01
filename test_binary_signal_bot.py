@@ -135,10 +135,53 @@ class CandlestickBinaryTests(unittest.TestCase):
         m5, m15, now = hammer_setup()
         stamp = m5[-1]["datetime"]
         m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        for i, row in enumerate(m15):
+            row["close"] = 1.0 + i * 0.01
         result = evaluate_early_setup(m5, m15, now)
         self.assertEqual(result["action"], "BUY")
         self.assertEqual(result["pattern"], "Hammer")
+        self.assertEqual(result["context_15m"], "BULLISH")
         self.assertIn("manual", result["reason"].lower())
+
+    def test_early_setup_rejects_buy_when_15m_context_is_bearish(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-1]["datetime"]
+        m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "WAIT")
+        self.assertEqual(result["context_15m"], "BEARISH")
+        self.assertIn("does not align with BUY", result["reason"])
+
+    def test_early_setup_rejects_directional_setup_when_15m_is_flat(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-1]["datetime"]
+        m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        for row in m15:
+            row["close"] = 1.0
+        result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "WAIT")
+        self.assertEqual(result["context_15m"], "FLAT")
+
+    def test_early_setup_rejects_sell_when_15m_context_is_bullish(self):
+        m5, m15, now = hammer_setup()
+        for i, row in enumerate(m15):
+            row["close"] = 1.0 + i * 0.01
+        with patch("binary_signal_bot.strict_strategy._detect_patterns", return_value=[
+            ("Bearish Engulfing", "SELL")
+        ]):
+            result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "WAIT")
+        self.assertEqual(result["context_15m"], "BULLISH")
+        self.assertIn("does not align with SELL", result["reason"])
+
+    def test_early_setup_allows_sell_when_15m_context_is_bearish(self):
+        m5, m15, now = hammer_setup()
+        with patch("binary_signal_bot.strict_strategy._detect_patterns", return_value=[
+            ("Bearish Engulfing", "SELL")
+        ]):
+            result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "SELL")
+        self.assertEqual(result["context_15m"], "BEARISH")
 
     def test_early_setup_waits_for_latest_candle_to_close(self):
         m5, m15, now = hammer_setup()
