@@ -152,7 +152,7 @@ def _send(signal_data):
         raise RuntimeError("Missing GMAIL_SENDER, GMAIL_APP_PASSWORD or ALERT_TO environment variable")
     action = "UP" if signal_data["action"] == "BUY" else "DOWN"
     msg = EmailMessage()
-    msg["Subject"] = "Call Up" if action == "UP" else "Call Down"
+    msg["Subject"] = f"EUR/USD — CALL {action}"
     msg["From"], msg["To"] = sender, recipient
     remaining = max(0, int(signal_data["suggested_expiry_seconds"]))
     alert_sent_time = datetime.fromisoformat(
@@ -162,10 +162,30 @@ def _send(signal_data):
         alert_sent_time = alert_sent_time.replace(tzinfo=timezone.utc)
     detected_at = alert_sent_time.astimezone(IST).strftime("%I:%M:%S %p").lstrip("0")
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
-    msg.set_content(
-        f"EUR/USD — CALL {action}\n"
-        f"Detected at: {detected_at} IST\n"
-        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\n"
+    pattern = signal_data.get("pattern") or "Unavailable"
+    quality = signal_data.get("quality_score", "N/A")
+    grade = signal_data.get("quality_grade") or "N/A"
+    plain_body = (
+        f"DETECTED AT: {detected_at} IST\\n"
+        f"\\n"
+        f"EUR/USD — CALL {action}\\n"
+        f"\\n"
+        f"Pattern: {pattern}\\n"
+        f"\\n"
+        f"Signal quality: {quality}/100 ({grade})\\n"
+        f"\\n"
+        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\\n"
+    )
+    msg.set_content(plain_body)
+    msg.add_alternative(
+        f"<html><body>"
+        f"<p><strong>DETECTED AT: {detected_at} IST</strong></p>"
+        f"<p>EUR/USD — CALL {action}</p>"
+        f"<p>Pattern: {pattern}</p>"
+        f"<p>Signal quality: {quality}/100 ({grade})</p>"
+        f"<p>Time remaining: {remaining_minutes} min {remaining_seconds} sec</p>"
+        f"</body></html>",
+        subtype="html",
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(sender, password)
