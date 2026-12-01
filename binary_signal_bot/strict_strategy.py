@@ -378,6 +378,7 @@ def evaluate_recovery_confirmation(direction, setup_candle, confirmation, m15, n
     return {
         "action": direction, "recovery_confirmation": True,
         "context_15m": context, "confirmation_candle_time": confirmation["datetime"].isoformat(),
+        "confirmation_candle_details": _candle_details(confirmation),
         "reason": f"Possible recovery confirmation: opposite-colour candle shows a long {wick} rejection wick and 15m context aligns; not a guarantee",
     }
 
