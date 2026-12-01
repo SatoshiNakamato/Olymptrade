@@ -10,9 +10,6 @@ IST = ZoneInfo("Asia/Kolkata")
 NEW_YORK = ZoneInfo("America/New_York")
 STOP = False
 POLL_SECONDS = 20
-# Keep alerts early enough that a 5-minute entry duration remains close to
-# the intended next-candle window. Skip late signals rather than rush entry.
-MIN_ENTRY_SECONDS_LEFT = 270
 SCAN_START = clock_time(11, 30)
 FX_FRIDAY_CLOSE = clock_time(17, 0)
 FX_SUNDAY_OPEN = clock_time(17, 5)
@@ -160,8 +157,15 @@ def _send(signal_data):
     confirm_close = datetime.fromisoformat(signal_data["candle_time"].replace("Z", "+00:00")) + timedelta(minutes=5)
     confirm_close_ist = confirm_close.astimezone(IST)
     candle_clock = confirm_close_ist.strftime("%I:%M:%S %p").lstrip("0")
-    remaining = signal_data["suggested_expiry_seconds"]
+    remaining = max(0, int(signal_data["suggested_expiry_seconds"]))
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
+    alert_sent_time = datetime.fromisoformat(
+        signal_data.get("alert_sent_time", datetime.now(timezone.utc).isoformat())
+    )
+    if alert_sent_time.tzinfo is None:
+        alert_sent_time = alert_sent_time.replace(tzinfo=timezone.utc)
+    alert_sent_utc = alert_sent_time.astimezone(timezone.utc)
+    alert_sent_ist = alert_sent_time.astimezone(IST)
     detected = signal_data.get("detected_patterns") or [signal_data["pattern"]]
     previous_check = signal_data.get("previous_direction_check")
     recovery_note = (
@@ -189,10 +193,13 @@ def _send(signal_data):
         f"Confirmation candle closed (IST): {candle_clock}\n"
         f"Confirmation candle OHLC: {_format_candle_details(signal_data.get('confirmation_candle_details'))}\n"
         f"15m context: {signal_data['context_15m']}\n"
+        f"Alert sent time (IST): {alert_sent_ist.strftime('%Y-%m-%d %I:%M:%S %p %Z')}\n"
+        f"Alert sent time (UTC): {alert_sent_utc.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
+        f"Time remaining in target next candle at alert: {remaining_minutes} min {remaining_seconds} sec ({remaining} seconds)\n"
         f"Suggested trade duration: 5 minutes from your entry\n"
-        f"Time remaining in target next candle: {remaining_minutes} min {remaining_seconds} sec\n"
-        "IMPORTANT: the 5-minute trade duration starts when you enter, not when the candle opens. "
-        "The trade can expire after the target candle closes. Only consider entry when at least 4 min 30 sec remain; otherwise skip.\n"
+        "Timing note: the remaining time above is measured when this alert is generated. "
+        "The 5-minute trade duration starts when you enter, not when the candle opens. "
+        "Use these timestamps to compare with the LIVE Olymptrade chart and decide your entry/expiry.\n"
         f"Martingale assessment: NOT RECOMMENDED — no candlestick pattern makes the next candle certain. Do not double or increase stake to recover losses.\n"
         f"{recovery_note}\n"
         "This signal predicts the candle immediately after the confirmation candle. "
@@ -252,26 +259,27 @@ def main():
             candle = result.get("candle_time")
             if result.get("action") in {"BUY", "SELL"} and candle and candle != last_candle:
                 candle_dt = datetime.fromisoformat(candle.replace("Z", "+00:00"))
-                remaining = _remaining_signal_window(candle, datetime.now(timezone.utc))
-                if remaining < MIN_ENTRY_SECONDS_LEFT:
-                    log(f"SIGNAL_REJECTED_LATE direction={result['action']} candle={candle} target_candle_seconds_left={remaining} minimum_required={MIN_ENTRY_SECONDS_LEFT}")
-                else:
-                    result["suggested_expiry_seconds"] = remaining
-                    previous = state.get("previous_outcome")
-                    result["previous_direction_check"] = (
-                        previous.get("direction_check") if isinstance(previous, dict) else None
-                    )
-                    _send(result)
-                    state["last_emailed_candle"] = candle
-                    state["pending_signal"] = {
-                        "action": result["action"], "pattern": result["pattern"],
-                        "candle_time": candle,
-                    }
-                    state.pop("recovery_after_loss", None)
-                    state.pop("previous_outcome", None)
-                    _save_state(state)
-                    last_candle = candle
-                    log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle} previous_direction_check={result.get('previous_direction_check') or 'none'} alert_delay_seconds={max(0,int(age))} next_candle_seconds_left={result['suggested_expiry_seconds']}")
+                alert_time = datetime.now(timezone.utc)
+                remaining = _remaining_signal_window(candle, alert_time)
+                result["alert_sent_time"] = alert_time.isoformat()
+                result["suggested_expiry_seconds"] = remaining
+                previous = state.get("previous_outcome")
+                result["previous_direction_check"] = (
+                    previous.get("direction_check") if isinstance(previous, dict) else None
+                )
+                _send(result)
+                state["last_emailed_candle"] = candle
+                state["pending_signal"] = {
+                    "action": result["action"], "pattern": result["pattern"],
+                    "candle_time": candle,
+                }
+                state.pop("recovery_after_loss", None)
+                state.pop("previous_outcome", None)
+                _save_state(state)
+                last_candle = candle
+                signal_time = datetime.fromisoformat(result.get("signal_time", alert_time.isoformat()))
+                alert_delay = max(0, int((alert_time - signal_time).total_seconds()))
+                log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle} previous_direction_check={result.get('previous_direction_check') or 'none'} alert_delay_seconds={alert_delay} target_candle_seconds_left={remaining}")
             else:
                 log(f"NO_SIGNAL reason={result.get('reason', 'already_alerted_for_candle')}")
         except Exception as exc:
