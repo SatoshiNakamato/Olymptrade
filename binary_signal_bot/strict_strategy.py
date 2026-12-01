@@ -297,6 +297,25 @@ def evaluate_early_setup(m5, m15, now=None):
         }
     direction = next(iter(directions))
     name = directional[0][0]
+    aligned_context = (
+        (direction == BULLISH and context == "BULLISH")
+        or (direction == BEARISH and context == "BEARISH")
+    )
+    if not aligned_context:
+        return {
+            "action": "WAIT",
+            "symbol": "EUR/USD",
+            "pattern": name,
+            "detected_patterns": [pattern for pattern, _ in detections],
+            "pattern_candle_time": setup["datetime"].isoformat(),
+            "setup_candle_details": _candle_details(setup),
+            "context_15m": context,
+            "signal_time": current.isoformat(),
+            "reason": (
+                f"Early {name} setup rejected: 15m context={context} "
+                f"does not align with {direction}"
+            ),
+        }
     return {
         "action": direction,
         "symbol": "EUR/USD",
