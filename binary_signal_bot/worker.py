@@ -150,7 +150,8 @@ def _send(signal_data):
     recipient = os.environ.get("ALERT_TO")
     if not sender or not password or not recipient:
         raise RuntimeError("Missing GMAIL_SENDER, GMAIL_APP_PASSWORD or ALERT_TO environment variable")
-    action = "UP" if signal_data["action"] == "BUY" else "DOWN"
+    raw_action = signal_data["action"]
+    action = "UP" if raw_action == "BUY" else "DOWN" if raw_action == "SELL" else "MIXED"
     detected_at = datetime.fromisoformat(
         signal_data.get("alert_sent_time", datetime.now(timezone.utc).isoformat())
     )
@@ -159,38 +160,69 @@ def _send(signal_data):
     detected_label = detected_at.astimezone(IST).strftime("%I:%M:%S %p").lstrip("0")
     pattern = signal_data.get("pattern") or "Candlestick pattern"
     if action == "UP":
+        subject = "EUR/USD — EARLY SETUP CALL UP"
         instruction = (
-            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\n"
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\\n"
             "CALL UP check: bigger GREEN body than the setup candle OR a longer LOWER wick."
         )
-    else:
+        decision = ""
+    elif action == "DOWN":
+        subject = "EUR/USD — EARLY SETUP CALL DOWN"
         instruction = (
-            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\n"
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\\n"
             "CALL DOWN check: bigger RED body than the setup candle OR a longer UPPER wick."
         )
+        decision = ""
+    else:
+        subject = "EUR/USD — MIXED SETUP — WAIT"
+        instruction = (
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\\n"
+            "CALL UP check: bigger GREEN body than the setup candle OR a longer LOWER wick.\\n"
+            "CALL DOWN check: bigger RED body than the setup candle OR a longer UPPER wick."
+        )
+        decision = (
+            "\\nDECISION: Choose UP only if its check qualifies and DOWN does not. "
+            "Choose DOWN only if its check qualifies and UP does not. "
+            "If both or neither qualify, NO CALL."
+        )
+    label = "MIXED SETUP: WAIT" if action == "MIXED" else f"EARLY SETUP: CALL {action}"
     plain_body = (
-        f"DETECTED AT: {detected_label} IST\n\n"
-        f"EUR/USD — EARLY SETUP: CALL {action}\n\n"
-        f"Pattern: {pattern}\n\n"
-        f"{instruction}\n"
+        f"DETECTED AT: {detected_label} IST\\n\\n"
+        f"EUR/USD — {label}\\n\\n"
+        f"Patterns: {pattern}\\n\\n"
+        f"{instruction}{decision}\\n"
     )
     msg = EmailMessage()
-    msg["Subject"] = f"EUR/USD — EARLY SETUP CALL {action}"
+    msg["Subject"] = subject
     msg["From"], msg["To"] = sender, recipient
     msg.set_content(plain_body)
+    html_lines = instruction.splitlines()
     msg.add_alternative(
         "<html><body>"
         f"<p><strong>DETECTED AT: {detected_label} IST</strong></p>"
-        f"<p>EUR/USD — EARLY SETUP: CALL {action}</p>"
-        f"<p>Pattern: {pattern}</p>"
-        f"<p>NEXT CANDLE: WAIT FOR IT TO CLOSE.</p>"
-        f"<p>{instruction.splitlines()[1]}</p>"
-        "</body></html>",
+        f"<p>EUR/USD — {label}</p>"
+        f"<p>Patterns: {pattern}</p>"
+        + "".join(f"<p>{line}</p>" for line in html_lines)
+        + (f"<p>{decision.strip()}</p>" if decision else "")
+        + "</body></html>",
         subtype="html",
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(sender, password)
         smtp.send_message(msg)
+
+def _setup_slot_key(candle_time):
+    """Return a stable UTC 5-minute slot key, independent of timestamp formatting."""
+    if not isinstance(candle_time, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(candle_time.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return str(int(stamp.timestamp()) // 300)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
 
 def _in_scan_window(now):
     local = now.astimezone(IST)
@@ -216,7 +248,7 @@ def main():
     signal.signal(signal.SIGINT, _stop)
     log("EURUSD_BINARY_CANDLESTICK_BOT_STARTED patterns=18 mode=early_setup_alert manual_confirmation=next_completed_5m_candle poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
     state = _load_state()
-    last_setup = state.get("last_early_setup_candle")
+    last_setup = _setup_slot_key(state.get("last_early_setup_slot") or state.get("last_early_setup_candle"))
     log(f"EARLY_SETUP_DEDUPE_LOADED last_setup={last_setup or 'none'}")
     while not STOP:
         now = datetime.now(timezone.utc)
@@ -235,14 +267,15 @@ def main():
             result = evaluate_early_setup(m5, m15, now=scan_time)
             log(f"EARLY_SETUP_SCAN action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('pattern_candle_time', 'none')}")
             candle = result.get("pattern_candle_time")
-            if result.get("action") in {"BUY", "SELL"} and candle and candle != last_setup:
+            setup_slot = _setup_slot_key(candle)\n            if result.get("action") in {"BUY", "SELL", "MIXED"} and setup_slot and setup_slot != last_setup:
                 alert_time = datetime.now(timezone.utc)
                 result["alert_sent_time"] = alert_time.isoformat()
                 _send(result)
                 state["last_early_setup_candle"] = candle
+                state["last_early_setup_slot"] = setup_slot
                 _save_state(state)
-                last_setup = candle
-                log(f"EARLY_SETUP_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle}")
+                last_setup = setup_slot
+                log(f"EARLY_SETUP_EMAIL_SENT direction={result['action']} pattern={result['pattern']} candle={candle} slot={setup_slot}")
             else:
                 log(f"NO_EARLY_SETUP reason={result.get('reason', 'already_alerted_for_setup_candle')}")
         except Exception as exc:
