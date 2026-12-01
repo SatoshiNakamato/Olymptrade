@@ -230,6 +230,46 @@ def _send(signal_data):
         smtp.login(sender, password)
         smtp.send_message(msg)
 
+def _restore_last_setup_slot(state):
+    """Restore the persisted slot key, with compatibility for older timestamp state."""
+    slot = state.get("last_early_setup_slot")
+    if isinstance(slot, (str, int)) and str(slot).isdigit():
+        return str(slot)
+    legacy_candle = state.get("last_early_setup_candle")
+    return _setup_slot_key(legacy_candle or slot)
+
+
+def _handle_pending_recovery(state, m5, m15, scan_time, path=STATE_FILE):
+    """Evaluate the next completed candle for a pending recovery exactly once."""
+    pending = state.get("pending_recovery_setup")
+    if not isinstance(pending, dict):
+        return None
+    try:
+        setup_time = datetime.fromisoformat(pending["candle_time"].replace("Z", "+00:00"))
+        if setup_time.tzinfo is None:
+            setup_time = setup_time.replace(tzinfo=timezone.utc)
+        confirmation_time = setup_time + timedelta(minutes=5)
+        confirmation = next((row for row in m5 if row["datetime"] == confirmation_time), None)
+        if confirmation is None:
+            return None
+        recovery = evaluate_recovery_confirmation(
+            pending["direction"], pending["setup_candle"], confirmation, m15, now=scan_time
+        )
+        log(f"RECOVERY_CHECK action={recovery.get('action')} reason={recovery.get('reason')}")
+        if recovery.get("recovery_confirmation"):
+            recovery["alert_sent_time"] = scan_time.isoformat()
+            _send(recovery)
+            log(f"RECOVERY_CONFIRMATION_EMAIL_SENT direction={recovery['action']}")
+        state.pop("pending_recovery_setup", None)
+        _save_state(state, path)
+        return recovery
+    except (KeyError, TypeError, ValueError) as exc:
+        log(f"RECOVERY_STATE_WARNING {type(exc).__name__}: {exc}")
+        state.pop("pending_recovery_setup", None)
+        _save_state(state, path)
+        return None
+
+
 def _setup_slot_key(candle_time):
     """Return a stable UTC 5-minute slot key, independent of timestamp formatting."""
     if not isinstance(candle_time, str):
@@ -267,7 +307,7 @@ def main():
     signal.signal(signal.SIGINT, _stop)
     log("EURUSD_BINARY_CANDLESTICK_BOT_STARTED patterns=18 mode=early_setup_plus_opposite_color_recovery_confirmation poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
     state = _load_state()
-    last_setup = _setup_slot_key(state.get("last_early_setup_slot") or state.get("last_early_setup_candle"))
+    last_setup = _restore_last_setup_slot(state)
     log(f"EARLY_SETUP_DEDUPE_LOADED last_setup={last_setup or 'none'}")
     while not STOP:
         now = datetime.now(timezone.utc)
@@ -283,26 +323,7 @@ def main():
             m5 = fetch_closed_candles("5m", 288)
             m15 = fetch_closed_candles("15m", 192)
             scan_time = datetime.now(timezone.utc)
-            pending = state.get("pending_recovery_setup")
-            if isinstance(pending, dict):
-                try:
-                    setup_time = datetime.fromisoformat(pending["candle_time"])
-                    confirmation = next((row for row in m5 if row["datetime"] == setup_time + timedelta(minutes=5)), None)
-                    if confirmation is not None:
-                        recovery = evaluate_recovery_confirmation(
-                            pending["direction"], pending["setup_candle"], confirmation, m15, now=scan_time
-                        )
-                        log(f"RECOVERY_CHECK action={recovery.get('action')} reason={recovery.get('reason')}")
-                        if recovery.get("recovery_confirmation"):
-                            recovery["alert_sent_time"] = scan_time.isoformat()
-                            _send(recovery)
-                            log(f"RECOVERY_CONFIRMATION_EMAIL_SENT direction={recovery['action']}")
-                        state.pop("pending_recovery_setup", None)
-                        _save_state(state)
-                except (KeyError, TypeError, ValueError) as exc:
-                    log(f"RECOVERY_STATE_WARNING {type(exc).__name__}: {exc}")
-                    state.pop("pending_recovery_setup", None)
-                    _save_state(state)
+            _handle_pending_recovery(state, m5, m15, scan_time)
             result = evaluate_early_setup(m5, m15, now=scan_time)
             log(f"EARLY_SETUP_SCAN action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('pattern_candle_time', 'none')}")
             candle = result.get("pattern_candle_time")
