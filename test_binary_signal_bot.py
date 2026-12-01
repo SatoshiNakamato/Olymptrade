@@ -159,7 +159,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertIn("Suggested next-candle expiry: 5 minutes", body)
         self.assertIn("4 min 25 sec", body)
 
-    def test_pending_call_is_marked_loss_only_after_next_candle_closes(self):
+    def test_pending_call_is_direction_mismatch_not_a_claimed_binary_loss(self):
         m5, _, _ = hammer_setup()
         confirm_open = m5[-1]["datetime"]
         outcome_open = confirm_open + timedelta(minutes=5)
@@ -169,11 +169,12 @@ class CandlestickBinaryTests(unittest.TestCase):
         }}
         self.assertIsNone(_resolve_pending_outcome(m5, state))
         m5.append(candle(outcome_open, 1.0868, 1.0870, 1.0840, 1.0842))
-        self.assertEqual(_resolve_pending_outcome(m5, state), "LOSS")
-        self.assertTrue(state["recovery_after_loss"])
+        self.assertEqual(_resolve_pending_outcome(m5, state), "DIRECTION_MISMATCH")
+        self.assertEqual(state["previous_outcome"]["direction_check"], "DIRECTION_MISMATCH")
+        self.assertNotIn("recovery_after_loss", state)
         self.assertNotIn("pending_signal", state)
 
-    def test_pending_put_win_is_recorded(self):
+    def test_pending_put_direction_match_is_not_a_claimed_binary_win(self):
         m5, _, _ = hammer_setup()
         confirm_open = m5[-1]["datetime"]
         outcome_open = confirm_open + timedelta(minutes=5)
@@ -182,16 +183,17 @@ class CandlestickBinaryTests(unittest.TestCase):
             "candle_time": confirm_open.isoformat(),
         }}
         m5.append(candle(outcome_open, 1.0868, 1.0870, 1.0840, 1.0842))
-        self.assertEqual(_resolve_pending_outcome(m5, state), "WIN")
-        self.assertFalse(state["recovery_after_loss"])
+        self.assertEqual(_resolve_pending_outcome(m5, state), "DIRECTION_MATCH")
+        self.assertEqual(state["previous_outcome"]["direction_check"], "DIRECTION_MATCH")
+        self.assertNotIn("recovery_after_loss", state)
 
-    def test_email_marks_second_chance_without_recommending_martingale(self):
+    def test_email_labels_previous_direction_check_without_claiming_recovery(self):
         signal_data = {
             "action": "BUY", "pattern": "Hammer",
             "pattern_candle_time": "2026-11-30T10:20:00+00:00",
             "candle_time": "2026-11-30T10:25:00+00:00",
             "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
-            "recovery_after_loss": True,
+            "previous_direction_check": "DIRECTION_MISMATCH",
             "quality_score": 70, "quality_grade": "B",
         }
         with patch.dict(os.environ, {
@@ -202,7 +204,9 @@ class CandlestickBinaryTests(unittest.TestCase):
             _send(signal_data)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
-        self.assertIn("SECOND-CHANCE SETUP", body)
+        self.assertIn("Previous candle direction check: DIRECTION_MISMATCH", body)
+        self.assertIn("NOT a confirmed binary-options result", body)
+        self.assertNotIn("SECOND-CHANCE SETUP", body)
         self.assertIn("B grade — lowest available stake only", body)
         self.assertIn("Do not double", body)
         self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
