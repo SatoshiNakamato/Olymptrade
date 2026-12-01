@@ -1,13 +1,21 @@
-"""Single 5m candlestick-pattern + next-candle confirmation strategy.
+"""Single 5m candlestick strategy with simultaneous pattern detection.
 
-A signal is issued only after the confirmation candle closes. The CALL/PUT
-prediction is for the immediately following 5-minute candle. No EMA/RSI
-trend-following strategy is used.
+Every supported pattern is evaluated on each scan. A signal is issued only
+after a separate completed confirmation candle and predicts the next 5m candle.
 """
 from datetime import datetime, timezone, timedelta
 
 BULLISH = "BUY"
 BEARISH = "SELL"
+NEUTRAL = "NEUTRAL"
+
+PATTERN_CATALOG = (
+    "Hammer", "Hanging Man", "Shooting Star", "Dragonfly Doji",
+    "Gravestone Doji", "Bullish Engulfing", "Bearish Engulfing",
+    "Morning Star", "Evening Star", "Three White Soldiers",
+    "Three Black Crows", "Piercing Line", "Dark Cloud Cover",
+    "Doji", "Spinning Top", "Inside Bar", "Tweezer Top", "Tweezer Bottom",
+)
 
 
 def _body(row):
@@ -52,33 +60,39 @@ def _trend(rows, direction, lookback=5):
     return change > 0 if direction == "UP" else change < 0
 
 
-def _pattern(rows):
-    """Return one strongest eligible pattern ending on rows[-2], or None."""
-    # rows[-1] is reserved for the independent confirmation candle.
+def _detect_patterns(rows):
+    """Return every pattern detected on the latest completed setup candle.
+
+    rows[-1] is reserved for the independent confirmation candle. The list
+    can contain overlapping labels when one candle genuinely meets multiple
+    geometric definitions (for example, a dragonfly doji can also be hammer-
+    shaped). Doji and spinning top remain neutral, never directional alone.
+    """
     if len(rows) < 8:
-        return None
-    a, b, c, d = rows[-5], rows[-4], rows[-3], rows[-2]
-    prev, signal = rows[-3], rows[-2]
+        return []
+    signal = rows[-2]
+    previous = rows[-3]
     span = _range(signal)
     if span <= 0:
-        return None
-    body = _body(signal)
+        return []
+
+    hits = []
     uptrend = _trend(rows[:-1], "UP", 5)
     downtrend = _trend(rows[:-1], "DOWN", 5)
 
-    # Three-candle reversal patterns; the pattern ends at c.
+    # Three-candle Morning/Evening Star patterns.
     first, middle, third = rows[-4], rows[-3], rows[-2]
     first_span, third_span = _range(first), _range(third)
     if (downtrend and _bear(first) and first_span and _small_body(middle, 0.35)
             and _bull(third) and third_span and _body(third) >= first_span * 0.45
             and third["close"] >= (first["open"] + first["close"]) / 2):
-        return ("Morning Star", BULLISH)
+        hits.append(("Morning Star", BULLISH))
     if (uptrend and _bull(first) and first_span and _small_body(middle, 0.35)
             and _bear(third) and third_span and _body(third) >= first_span * 0.45
             and third["close"] <= (first["open"] + first["close"]) / 2):
-        return ("Evening Star", BEARISH)
+        hits.append(("Evening Star", BEARISH))
 
-    # Three advancing/declining candles.
+    # Three White Soldiers / Three Black Crows.
     x, y, z = rows[-4], rows[-3], rows[-2]
     if (_bull(x) and _bull(y) and _bull(z) and _body(x) > 0 and _body(y) > 0
             and _body(z) > 0 and x["close"] < y["close"] < z["close"]
@@ -86,61 +100,78 @@ def _pattern(rows):
             and y["open"] < z["open"] < y["close"]
             and _upper(x) < _body(x) * 0.45 and _upper(y) < _body(y) * 0.45
             and _upper(z) < _body(z) * 0.45):
-        return ("Three White Soldiers", BULLISH)
+        hits.append(("Three White Soldiers", BULLISH))
     if (_bear(x) and _bear(y) and _bear(z) and _body(x) > 0 and _body(y) > 0
             and _body(z) > 0 and x["close"] > y["close"] > z["close"]
             and x["close"] < y["open"] < x["open"]
             and y["close"] < z["open"] < y["open"]
             and _lower(x) < _body(x) * 0.45 and _lower(y) < _body(y) * 0.45
             and _lower(z) < _body(z) * 0.45):
-        return ("Three Black Crows", BEARISH)
+        hits.append(("Three Black Crows", BEARISH))
 
-    # Two-candle reversal patterns.
-    p, q = rows[-3], rows[-2]
+    # Two-candle Engulfing, Piercing Line and Dark Cloud Cover.
+    p, q = previous, signal
     if _bear(p) and _bull(q) and q["open"] <= p["close"] and q["close"] >= p["open"]:
-        return ("Bullish Engulfing", BULLISH)
+        hits.append(("Bullish Engulfing", BULLISH))
     if _bull(p) and _bear(q) and q["open"] >= p["close"] and q["close"] <= p["open"]:
-        return ("Bearish Engulfing", BEARISH)
+        hits.append(("Bearish Engulfing", BEARISH))
     midpoint = (p["open"] + p["close"]) / 2
-    if _bear(p) and _bull(q) and q["open"] < p["close"] and q["close"] > midpoint and q["close"] < p["open"]:
-        return ("Piercing Line", BULLISH)
-    if _bull(p) and _bear(q) and q["open"] > p["close"] and q["close"] < midpoint and q["close"] > p["open"]:
-        return ("Dark Cloud Cover", BEARISH)
+    if _bear(p) and _bull(q) and q["open"] < p["close"] and midpoint < q["close"] < p["open"]:
+        hits.append(("Piercing Line", BULLISH))
+    if _bull(p) and _bear(q) and q["open"] > p["close"] and p["open"] > q["close"] > midpoint:
+        hits.append(("Dark Cloud Cover", BEARISH))
 
-    # Tweezer reversals: highs/lows within a small fraction of the pattern range.
+    # Tweezer reversals.
     tolerance = max(_range(p), _range(q)) * 0.12
     if downtrend and abs(p["low"] - q["low"]) <= tolerance and _bear(p) and _bull(q):
-        return ("Tweezer Bottom", BULLISH)
+        hits.append(("Tweezer Bottom", BULLISH))
     if uptrend and abs(p["high"] - q["high"]) <= tolerance and _bull(p) and _bear(q):
-        return ("Tweezer Top", BEARISH)
+        hits.append(("Tweezer Top", BEARISH))
 
-    # Inside-bar breakout is confirmed against the mother candle.
+    # Inside Bar: the confirmation candle must break the mother candle.
     mother, inside = rows[-3], rows[-2]
     if inside["high"] < mother["high"] and inside["low"] > mother["low"]:
-        # Direction is resolved by the confirmation candle below.
-        return ("Inside Bar", "NEUTRAL")
+        hits.append(("Inside Bar", NEUTRAL))
 
-    # Doji variants must be checked before their hammer/shooting-star lookalikes.
-    if _doji(signal) and _lower(signal) >= span * 0.60 and _upper(signal) <= span * 0.10 and downtrend:
-        return ("Dragonfly Doji", BULLISH)
-    if _doji(signal) and _upper(signal) >= span * 0.60 and _lower(signal) <= span * 0.10 and uptrend:
-        return ("Gravestone Doji", BEARISH)
+    # Wick-dominant doji variants. These can also meet hammer/star geometry.
+    if (_doji(signal) and _lower(signal) >= span * 0.60
+            and _upper(signal) <= span * 0.10 and downtrend):
+        hits.append(("Dragonfly Doji", BULLISH))
+    if (_doji(signal) and _upper(signal) >= span * 0.60
+            and _lower(signal) <= span * 0.10 and uptrend):
+        hits.append(("Gravestone Doji", BEARISH))
 
-    # Single-candle reversal patterns, with trend context to distinguish lookalikes.
-    if _small_body(signal, 0.32) and _lower(signal) >= max(body * 2.0, span * 0.55) and _upper(signal) <= span * 0.12:
+    # Hammer / Hanging Man and Shooting Star.
+    body = _body(signal)
+    if (_small_body(signal, 0.32)
+            and _lower(signal) >= max(body * 2.0, span * 0.55)
+            and _upper(signal) <= span * 0.12):
         if downtrend:
-            return ("Hammer", BULLISH)
+            hits.append(("Hammer", BULLISH))
         if uptrend:
-            return ("Hanging Man", BEARISH)
-    if _small_body(signal, 0.32) and _upper(signal) >= max(body * 2.0, span * 0.55) and _lower(signal) <= span * 0.12:
-        if uptrend:
-            return ("Shooting Star", BEARISH)
+            hits.append(("Hanging Man", BEARISH))
+    if (_small_body(signal, 0.32)
+            and _upper(signal) >= max(body * 2.0, span * 0.55)
+            and _lower(signal) <= span * 0.12 and uptrend):
+        hits.append(("Shooting Star", BEARISH))
 
-    # Doji and spinning tops are logged as indecision, never directional signals.
+    # Neutral indecision patterns are still detected and can be reported.
     if _doji(signal):
-        return ("Doji", "NEUTRAL")
-    if _small_body(signal, 0.30) and _upper(signal) >= body and _lower(signal) >= body:
-        return ("Spinning Top", "NEUTRAL")
+        hits.append(("Doji", NEUTRAL))
+    if (_small_body(signal, 0.30) and _upper(signal) >= body
+            and _lower(signal) >= body):
+        hits.append(("Spinning Top", NEUTRAL))
+
+    # Keep a stable catalogue order and guard against duplicate labels.
+    found = {name: direction for name, direction in hits}
+    return [(name, found[name]) for name in PATTERN_CATALOG if name in found]
+
+
+def _pattern(rows):
+    """Backward-compatible helper: return first directional hit, if any."""
+    for name, direction in _detect_patterns(rows):
+        if direction != NEUTRAL:
+            return name, direction
     return None
 
 
@@ -155,44 +186,75 @@ def _context(m15):
     return "FLAT"
 
 
+def _quality_score(pattern_name, direction, confirm, setup, context, now,
+                   confirmation_open, same_direction_patterns):
+    """Transparent rule-based score, not a calibrated win probability."""
+    multi_candle = {
+        "Morning Star", "Evening Star", "Three White Soldiers",
+        "Three Black Crows", "Bullish Engulfing", "Bearish Engulfing",
+        "Piercing Line", "Dark Cloud Cover", "Tweezer Top", "Tweezer Bottom",
+    }
+    pattern_points = 20 if pattern_name in multi_candle else 17
 
-def _quality_score(pattern_name, direction, confirm, setup, context):
-    """Transparent heuristic quality score; it is not a win probability."""
-    if pattern_name in {"Three White Soldiers", "Three Black Crows"}:
-        pattern_points = 20
-    elif pattern_name in {"Morning Star", "Evening Star", "Bullish Engulfing",
-                          "Bearish Engulfing", "Piercing Line", "Dark Cloud Cover",
-                          "Tweezer Top", "Tweezer Bottom"}:
-        pattern_points = 19
-    elif pattern_name in {"Hammer", "Hanging Man", "Shooting Star",
-                          "Dragonfly Doji", "Gravestone Doji"}:
-        pattern_points = 18
-    else:
-        pattern_points = 16
-    span = _range(confirm)
-    body_ratio = (_body(confirm) / span) if span > 0 else 0.0
-    structure_points = 15 if body_ratio >= 0.70 else 12 if body_ratio >= 0.55 else 9 if body_ratio >= 0.40 else 6
-    if (direction == BULLISH and context == "BULLISH") or (direction == BEARISH and context == "BEARISH"):
-        context_points = 20
+    confirm_span = _range(confirm)
+    body_ratio = _body(confirm) / confirm_span if confirm_span else 0.0
+    confirmation_points = (
+        25 if body_ratio >= 0.70 else
+        22 if body_ratio >= 0.55 else
+        19 if body_ratio >= 0.40 else 16
+    )
+
+    if ((direction == BULLISH and context == "BULLISH")
+            or (direction == BEARISH and context == "BEARISH")):
+        context_points = 15
     elif context == "FLAT":
-        context_points = 10
+        context_points = 8
     else:
         context_points = 0
+
     setup_span = _range(setup)
-    size_points = 10 if setup_span > 0 and span <= setup_span * 1.5 else 6
-    confirmation_points = 25
-    freshness_points = 10
-    total = min(100, pattern_points + structure_points + context_points + size_points + confirmation_points + freshness_points)
+    wick_ratio = max(_upper(setup), _lower(setup)) / setup_span if setup_span else 0.0
+    anatomy_points = 15 if wick_ratio >= 0.55 else 12 if wick_ratio >= 0.35 else 10
+
+    size_points = (
+        10 if setup_span > 0 and confirm_span <= setup_span * 1.5 else
+        7 if setup_span > 0 and confirm_span <= setup_span * 2.0 else 4
+    )
+    confluence_points = 5 if same_direction_patterns >= 2 else 0
+
+    age_seconds = max(0.0, (now - (confirmation_open + timedelta(minutes=5))).total_seconds())
+    freshness_points = 10 if age_seconds <= 30 else 8 if age_seconds <= 60 else 5 if age_seconds <= 120 else 0
+
+    total = min(100, pattern_points + confirmation_points + context_points
+                + anatomy_points + size_points + confluence_points + freshness_points)
     grade = "A+" if total >= 85 else "A" if total >= 75 else "B" if total >= 65 else "C"
     return total, grade, {
-        "pattern": pattern_points, "confirmation": confirmation_points,
-        "15m_context": context_points, "candle_structure": structure_points,
-        "candle_size": size_points, "freshness": freshness_points,
+        "pattern_strength": pattern_points,
+        "confirmation_strength": confirmation_points,
+        "15m_context": context_points,
+        "setup_candle_anatomy": anatomy_points,
+        "not_overextended": size_points,
+        "pattern_confluence": confluence_points,
+        "signal_freshness": freshness_points,
+    }
+
+
+def _candle_details(row):
+    span = _range(row)
+    return {
+        "open": row["open"],
+        "high": row["high"],
+        "low": row["low"],
+        "close": row["close"],
+        "body": _body(row),
+        "upper_wick": _upper(row),
+        "lower_wick": _lower(row),
+        "range": span,
     }
 
 
 def evaluate_strict(m5, m15, now=None):
-    """Evaluate a completed 5m pattern and a separate completed confirmation candle."""
+    """Evaluate all patterns on a completed setup candle plus confirmation."""
     if len(m5) < 20 or len(m15) < 4:
         return {"action": "WAIT", "reason": "Candlestick mode: insufficient completed candle history"}
     m5 = sorted(m5, key=lambda row: row["datetime"])
@@ -204,68 +266,89 @@ def evaluate_strict(m5, m15, now=None):
             or m15[-1]["datetime"] + timedelta(minutes=15) > current):
         return {"action": "WAIT", "reason": "Candlestick mode: latest candle is not fully closed"}
 
-    found = _pattern(m5)
-    if not found:
+    detections = _detect_patterns(m5)
+    if not detections:
         return {"action": "WAIT", "reason": "No supported candlestick pattern on the latest completed setup candle"}
-    pattern_name, direction = found
-    pattern_candle = m5[-2]
-    confirm = m5[-1]
-    mother = m5[-3] if pattern_name == "Inside Bar" else pattern_candle
-    if direction == "NEUTRAL":
-        if pattern_name == "Inside Bar":
-            if confirm["close"] > mother["high"]:
-                direction = BULLISH
-            elif confirm["close"] < mother["low"]:
-                direction = BEARISH
-            else:
-                return {"action": "WAIT", "reason": "Inside Bar: confirmation did not break the mother candle"}
-        else:
-            return {"action": "WAIT", "reason": f"{pattern_name}: indecision only; no directional signal"}
 
-    # Confirmation must close beyond the setup candle's extreme, with a directional body.
+    pattern_candle = m5[-2]
+    confirmation = m5[-1]
+    mother = m5[-3]
+    detected_names = [name for name, _ in detections]
+
+    directional = []
+    for name, direction in detections:
+        if direction == NEUTRAL:
+            if name == "Inside Bar":
+                if confirmation["close"] > mother["high"]:
+                    directional.append((name, BULLISH, mother))
+                elif confirmation["close"] < mother["low"]:
+                    directional.append((name, BEARISH, mother))
+            continue
+        directional.append((name, direction, pattern_candle))
+
+    if not directional:
+        return {"action": "WAIT", "reason": "Only neutral Doji/Spinning Top patterns detected; no directional signal"}
+
+    directions = {direction for _, direction, _ in directional}
+    if len(directions) > 1:
+        return {"action": "WAIT", "reason": "Conflicting bullish and bearish patterns detected; no signal"}
+
+    direction = next(iter(directions))
+    # Prefer the first directional pattern in the stable catalogue order.
+    pattern_name, _, setup = directional[0]
+
     if direction == BULLISH:
-        confirmed = _bull(confirm) and confirm["close"] > mother["high"]
-        close_strength = _range(confirm) > 0 and (confirm["high"] - confirm["close"]) <= _range(confirm) * 0.25
+        confirmed = _bull(confirmation) and confirmation["close"] > setup["high"]
+        close_strength = (_range(confirmation) > 0 and
+                          (confirmation["high"] - confirmation["close"]) <= _range(confirmation) * 0.25)
         action = "BUY"
     else:
-        confirmed = _bear(confirm) and confirm["close"] < mother["low"]
-        close_strength = _range(confirm) > 0 and (confirm["close"] - confirm["low"]) <= _range(confirm) * 0.25
+        confirmed = _bear(confirmation) and confirmation["close"] < setup["low"]
+        close_strength = (_range(confirmation) > 0 and
+                          (confirmation["close"] - confirmation["low"]) <= _range(confirmation) * 0.25)
         action = "SELL"
+
     if not confirmed:
-        return {"action": "WAIT", "reason": f"{pattern_name}: waiting for a completed {action} confirmation beyond pattern high/low"}
+        return {"action": "WAIT", "reason": f"{pattern_name}: confirmation candle did not close beyond the setup extreme"}
     if not close_strength:
         return {"action": "WAIT", "reason": f"{pattern_name}: confirmation candle did not close near its directional extreme"}
 
-    confirm_range = _range(confirm)
-    setup_range = _range(mother)
-    if setup_range <= 0 or confirm_range > setup_range * 2.5:
+    confirmation_range = _range(confirmation)
+    setup_range = _range(setup)
+    if setup_range <= 0 or confirmation_range > setup_range * 2.5:
         return {"action": "WAIT", "reason": f"{pattern_name}: confirmation candle is oversized; avoid chasing"}
+
     context = _context(m15)
-    quality_score, quality_grade, quality_components = _quality_score(
-        pattern_name, direction, confirm, mother, context
+    same_direction_count = sum(1 for _, found_direction, _ in directional if found_direction == direction)
+    score, grade, components = _quality_score(
+        pattern_name, direction, confirmation, setup, context, current,
+        confirmation["datetime"], same_direction_count,
     )
-    if quality_score < 65:
+    if score < 65:
         return {
             "action": "WAIT",
-            "reason": f"{pattern_name}: signal quality {quality_score}/100 ({quality_grade}) is below the B-grade threshold",
-            "quality_score": quality_score,
-            "quality_grade": quality_grade,
-            "quality_components": quality_components,
+            "reason": f"{pattern_name}: signal quality {score}/100 ({grade}) is below the B-grade threshold",
+            "quality_score": score, "quality_grade": grade,
+            "quality_components": components, "detected_patterns": detected_names,
         }
-    stamp = confirm["datetime"]
+
+    stamp = confirmation["datetime"]
     return {
         "action": action,
-        "quality_score": quality_score,
-        "quality_grade": quality_grade,
-        "quality_components": quality_components,
+        "quality_score": score,
+        "quality_grade": grade,
+        "quality_components": components,
         "symbol": "EUR/USD",
         "pattern": pattern_name,
+        "detected_patterns": detected_names,
         "pattern_candle_time": pattern_candle["datetime"].isoformat(),
         "candle_time": stamp.isoformat(),
         "signal_time": current.isoformat(),
         "entry_window_end": (stamp + timedelta(minutes=10)).isoformat(),
-        "candle_color": "GREEN" if confirm["close"] > confirm["open"] else "RED",
+        "candle_color": "GREEN" if confirmation["close"] > confirmation["open"] else "RED",
+        "pattern_candle_details": _candle_details(pattern_candle),
+        "confirmation_candle_details": _candle_details(confirmation),
         "expiry_minutes": 5,
         "context_15m": context,
-        "reason": f"{pattern_name} on completed 5m candle; separate 5m confirmation closed beyond setup extreme; 15m context={context}",
+        "reason": f"{pattern_name} with separate completed 5m confirmation; 15m context={context}",
     }

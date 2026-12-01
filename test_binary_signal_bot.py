@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 
-from binary_signal_bot.strict_strategy import evaluate_strict, _pattern
+from binary_signal_bot.strict_strategy import evaluate_strict, _pattern, _detect_patterns, PATTERN_CATALOG
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
@@ -38,6 +38,21 @@ def hammer_setup():
 
 
 class CandlestickBinaryTests(unittest.TestCase):
+
+    def test_catalog_contains_all_18_patterns(self):
+        self.assertEqual(len(PATTERN_CATALOG), 18)
+        self.assertEqual(len(set(PATTERN_CATALOG)), 18)
+
+    def test_detector_reports_overlapping_patterns_in_one_pass(self):
+        m5, _, _ = hammer_setup()
+        stamp = m5[-2]["datetime"]
+        # This geometry simultaneously qualifies as Hammer, Dragonfly Doji and Doji.
+        m5[-2] = candle(stamp, 1.0833, 1.0845, 1.0770, 1.0839)
+        names = [name for name, _ in _detect_patterns(m5)]
+        self.assertIn("Hammer", names)
+        self.assertIn("Dragonfly Doji", names)
+        self.assertIn("Doji", names)
+
     def test_hammer_plus_separate_confirmation_generates_call(self):
         m5, m15, now = hammer_setup()
         result = evaluate_strict(m5, m15, now)
@@ -47,13 +62,16 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertIn("confirmation", result["reason"].lower())
         self.assertGreaterEqual(result["quality_score"], 65)
         self.assertIn(result["quality_grade"], {"A+", "A", "B"})
+        self.assertIn("Hammer", result["detected_patterns"])
+        self.assertIn("open", result["pattern_candle_details"])
+        self.assertIn("lower_wick", result["confirmation_candle_details"])
 
     def test_hammer_without_breakout_confirmation_waits(self):
         m5, m15, now = hammer_setup()
         m5[-1] = candle(m5[-1]["datetime"], 1.0840, 1.0850, 1.0838, 1.0848)
         result = evaluate_strict(m5, m15, now)
         self.assertEqual(result["action"], "WAIT")
-        self.assertIn("waiting", result["reason"].lower())
+        self.assertIn("confirmation candle did not close", result["reason"].lower())
 
     def test_doji_is_not_a_directional_signal(self):
         m5, m15, now = hammer_setup()
@@ -111,7 +129,16 @@ class CandlestickBinaryTests(unittest.TestCase):
             "candle_time": "2026-11-30T10:25:00+00:00",
             "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
             "quality_score": 82, "quality_grade": "A",
-            "quality_components": {"pattern": 19, "confirmation": 25},
+            "quality_components": {"pattern_strength": 20, "confirmation_strength": 25},
+            "detected_patterns": ["Hammer", "Dragonfly Doji"],
+            "pattern_candle_details": {
+                "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085,
+                "body": 0.005, "upper_wick": 0.005, "lower_wick": 0.01, "range": 0.02,
+            },
+            "confirmation_candle_details": {
+                "open": 1.085, "high": 1.10, "low": 1.084, "close": 1.099,
+                "body": 0.014, "upper_wick": 0.001, "lower_wick": 0.001, "range": 0.016,
+            },
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -122,9 +149,13 @@ class CandlestickBinaryTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
         self.assertEqual(message["Subject"], "Call Up")
-        self.assertIn("Pattern: Hammer", body)
+        self.assertIn("Primary pattern: Hammer", body)
         self.assertIn("Signal quality: 82/100 (A)", body)
         self.assertIn("Quality breakdown:", body)
+        self.assertIn("All detected patterns: Hammer, Dragonfly Doji", body)
+        self.assertIn("Pattern candle OHLC:", body)
+        self.assertIn("Confirmation candle OHLC:", body)
+        self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
         self.assertIn("Suggested next-candle expiry: 5 minutes", body)
         self.assertIn("4 min 25 sec", body)
 
@@ -161,6 +192,7 @@ class CandlestickBinaryTests(unittest.TestCase):
             "candle_time": "2026-11-30T10:25:00+00:00",
             "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
             "recovery_after_loss": True,
+            "quality_score": 70, "quality_grade": "B",
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -171,8 +203,9 @@ class CandlestickBinaryTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
         self.assertIn("SECOND-CHANCE SETUP", body)
-        self.assertIn("normal stake only", body)
-        self.assertIn("do not double", body)
+        self.assertIn("B grade — lowest available stake only", body)
+        self.assertIn("Do not double", body)
+        self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
 
     def test_email_down_subject(self):
         signal_data = {
@@ -189,7 +222,7 @@ class CandlestickBinaryTests(unittest.TestCase):
             _send(signal_data)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         self.assertEqual(message["Subject"], "Call Down")
-        self.assertIn("Pattern: Shooting Star", message.get_content())
+        self.assertIn("Primary pattern: Shooting Star", message.get_content())
 
 
 if __name__ == "__main__":

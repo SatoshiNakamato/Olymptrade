@@ -119,6 +119,19 @@ def _resolve_pending_outcome(m5, state):
     return outcome
 
 
+def _format_candle_details(details):
+    if not isinstance(details, dict):
+        return "unavailable"
+    return (
+        f"O={details.get('open', 0):.6f} H={details.get('high', 0):.6f} "
+        f"L={details.get('low', 0):.6f} C={details.get('close', 0):.6f}; "
+        f"body={details.get('body', 0):.6f}, "
+        f"upper_wick={details.get('upper_wick', 0):.6f}, "
+        f"lower_wick={details.get('lower_wick', 0):.6f}, "
+        f"range={details.get('range', 0):.6f}"
+    )
+
+
 def _send(signal_data):
     sender, password = os.environ.get("GMAIL_SENDER"), os.environ.get("GMAIL_APP_PASSWORD")
     recipient = os.environ.get("ALERT_TO")
@@ -133,23 +146,33 @@ def _send(signal_data):
     candle_clock = confirm_close_ist.strftime("%I:%M:%S %p").lstrip("0")
     remaining = signal_data["suggested_expiry_seconds"]
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
-    recovery_note = ""
-    if signal_data.get("recovery_after_loss"):
-        recovery_note = (
-            "\nSECOND-CHANCE SETUP: the previous signal lost. This is a fresh, independent setup. "
-            "Use your normal stake only; do not double or increase it to recover a loss.\n"
-        )
+    detected = signal_data.get("detected_patterns") or [signal_data["pattern"]]
+    recovery_note = (
+        "SECOND-CHANCE SETUP: the previous signal lost; this is a fresh, independent setup.\n"
+        if signal_data.get("recovery_after_loss") else
+        "Recovery status: no previous losing signal is pending.\n"
+    )
+    grade = signal_data.get("quality_grade")
+    stake_note = (
+        "B grade — lowest available stake only; elevated risk."
+        if grade == "B" else
+        "A/A+ grade — follow your pre-set stake limit; do not increase after a loss."
+    )
     msg.set_content(
         f"EUR/USD — CALL {action}\n\n"
-        f"Pattern: {signal_data['pattern']}\n"
-        f"Signal quality: {signal_data.get('quality_score', 'N/A')}/100 ({signal_data.get('quality_grade', 'N/A')})\n"
-        f"Stake caution: {('B grade — lowest available stake only; elevated risk' if signal_data.get('quality_grade') == 'B' else 'A/A+ grade — use your normal planned stake')}\n"
+        f"Primary pattern: {signal_data['pattern']}\n"
+        f"All detected patterns: {', '.join(detected)}\n"
+        f"Signal quality: {signal_data.get('quality_score', 'N/A')}/100 ({grade or 'N/A'})\n"
+        f"Stake caution: {stake_note}\n"
         f"Quality breakdown: {signal_data.get('quality_components', {})}\n"
         f"Pattern candle: {signal_data['pattern_candle_time']}\n"
+        f"Pattern candle OHLC: {_format_candle_details(signal_data.get('pattern_candle_details'))}\n"
         f"Confirmation candle closed (IST): {candle_clock}\n"
+        f"Confirmation candle OHLC: {_format_candle_details(signal_data.get('confirmation_candle_details'))}\n"
         f"15m context: {signal_data['context_15m']}\n"
         f"Suggested next-candle expiry: 5 minutes\n"
         f"Time remaining in next candle: {remaining_minutes} min {remaining_seconds} sec\n"
+        f"Martingale assessment: NOT RECOMMENDED — no candlestick pattern makes the next candle certain. Do not double or increase stake to recover losses.\n"
         f"{recovery_note}\n"
         "This signal predicts the candle immediately after the confirmation candle. "
         "Check the LIVE Olymptrade EUR/USD quote before acting."
