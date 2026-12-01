@@ -173,8 +173,8 @@ def _send(signal_data):
         msg.set_content(
             f"DETECTED AT: {detected_label} IST\n\n"
             f"POSSIBLE {direction} RECOVERY CONFIRMATION\n\n"
-            f"PREVIOUS CANDLE: {_candle_colour(signal_data.get('confirmation_candle_details'))} (recovery confirmation)\\n\\n"
-            f"{signal_data.get('reason', '')}\\n\\n"
+            f"PREVIOUS CANDLE: {_candle_colour(signal_data.get('confirmation_candle_details'))} (recovery confirmation)\n\n"
+            f"{signal_data.get('reason', '')}\n\n"
             "Alert only. Not a certain outcome. Decide yourself whether to act."
         )
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
@@ -220,9 +220,9 @@ def _send(signal_data):
     plain_body = (
         f"DETECTED AT: {detected_label} IST\n\n"
         f"EUR/USD — {label}\n\n"
-        f"Patterns: {pattern}\\n"
-        f"PREVIOUS CANDLE: {_candle_colour(signal_data.get('setup_candle_details'))}\\n\\n"
-        f"{instruction}{decision}\\n"
+        f"Patterns: {pattern}\n"
+        f"PREVIOUS CANDLE: {_candle_colour(signal_data.get('setup_candle_details'))}\n\n"
+        f"{instruction}{decision}\n"
     )
     msg = EmailMessage()
     msg["Subject"] = subject
