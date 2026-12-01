@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 
-from binary_signal_bot.strict_strategy import evaluate_strict, evaluate_early_setup, _pattern, _detect_patterns, PATTERN_CATALOG
+from binary_signal_bot.strict_strategy import evaluate_strict, evaluate_early_setup, evaluate_recovery_confirmation, _pattern, _detect_patterns, PATTERN_CATALOG
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
@@ -221,6 +221,25 @@ class CandlestickBinaryTests(unittest.TestCase):
         body = message.get_body(preferencelist=("plain",)).get_content()
         self.assertIn("bigger RED body than the setup candle OR a longer UPPER wick", body)
         self.assertIn("WAIT FOR IT TO CLOSE", body)
+
+    def test_up_recovery_requires_red_rejection_wick_and_bullish_15m(self):
+        m5, m15, now = hammer_setup()
+        setup = candle(now - timedelta(minutes=10), 1.0800, 1.0820, 1.0780, 1.0810)
+        confirm = candle(now - timedelta(minutes=5), 1.0810, 1.0815, 1.0780, 1.0808)
+        for i, row in enumerate(m15):
+            row["close"] = 1.0 + i * 0.01
+        result = evaluate_recovery_confirmation("BUY", setup, confirm, m15, now)
+        self.assertEqual(result["action"], "BUY")
+        self.assertTrue(result["recovery_confirmation"])
+
+    def test_recovery_rejected_when_15m_context_opposes(self):
+        m5, m15, now = hammer_setup()
+        setup = candle(now - timedelta(minutes=10), 1.0800, 1.0820, 1.0780, 1.0810)
+        confirm = candle(now - timedelta(minutes=5), 1.0810, 1.0815, 1.0780, 1.0808)
+        for i, row in enumerate(m15):
+            row["close"] = 1.10 - i * 0.01
+        result = evaluate_recovery_confirmation("BUY", setup, confirm, m15, now)
+        self.assertEqual(result["action"], "WAIT")
 
     def test_pending_call_is_direction_mismatch_not_a_claimed_binary_loss(self):
         m5, _, _ = hammer_setup()
