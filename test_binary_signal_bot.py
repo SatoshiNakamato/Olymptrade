@@ -153,11 +153,11 @@ class CandlestickBinaryTests(unittest.TestCase):
         plain = message.get_body(preferencelist=("plain",)).get_content()
         self.assertEqual(
             plain,
-            "DETECTED AT: 1:30:23 PM IST\\n"
-            "\\nEUR/USD — CALL UP\\n"
-            "\\nPattern: Inside Bar\\n"
-            "\\nSignal quality: 92/100 (A+)\\n"
-            "\\nTime remaining: 4 min 36 sec\\n",
+            "DETECTED AT: 1:30:23 PM IST\n"
+            "\nEUR/USD — CALL UP\n"
+            "\nPattern: Inside Bar\n"
+            "\nSignal quality: 92/100 (A+)\n"
+            "\nTime remaining: 4 min 36 sec\n",
         )
         html = message.get_body(preferencelist=("html",)).get_content()
         self.assertIn("<strong>DETECTED AT: 1:30:23 PM IST</strong>", html)
