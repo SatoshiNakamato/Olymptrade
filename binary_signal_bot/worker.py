@@ -283,6 +283,21 @@ def _setup_slot_key(candle_time):
         return None
 
 
+def _alert_cooldown_remaining(state, now, cooldown=timedelta(minutes=5)):
+    """Return seconds remaining before another normal setup email may be sent."""
+    value = state.get("last_early_setup_alert_at")
+    if not isinstance(value, str):
+        return 0
+    try:
+        previous = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        current = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
+        return max(0, int((previous + cooldown - current).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _in_scan_window(now):
     local = now.astimezone(IST)
     if not _market_is_open(now):
@@ -328,21 +343,31 @@ def main():
             log(f"EARLY_SETUP_SCAN action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('pattern_candle_time', 'none')}")
             candle = result.get("pattern_candle_time")
             setup_slot = _setup_slot_key(candle)
-            if result.get("action") in {"BUY", "SELL", "MIXED"} and setup_slot and setup_slot != last_setup:
+            if result.get("action") in {"BUY", "SELL"} and setup_slot and setup_slot != last_setup:
                 alert_time = datetime.now(timezone.utc)
-                result["alert_sent_time"] = alert_time.isoformat()
-                _send(result)
-                state["last_early_setup_candle"] = candle
-                state["last_early_setup_slot"] = setup_slot
-                if result["action"] in {"BUY", "SELL"}:
+                cooldown = _alert_cooldown_remaining(state, alert_time)
+                if cooldown:
+                    # Consume this setup candle while cooling down; do not send
+                    # a stale signal after the cooldown expires.
+                    state["last_early_setup_candle"] = candle
+                    state["last_early_setup_slot"] = setup_slot
+                    _save_state(state)
+                    last_setup = setup_slot
+                    log(f"EARLY_SETUP_SUPPRESSED reason=alert_cooldown remaining_seconds={cooldown} candidate={result['action']}")
+                else:
+                    result["alert_sent_time"] = alert_time.isoformat()
+                    _send(result)
+                    state["last_early_setup_candle"] = candle
+                    state["last_early_setup_slot"] = setup_slot
+                    state["last_early_setup_alert_at"] = alert_time.isoformat()
                     state["pending_recovery_setup"] = {
                         "direction": result["action"],
                         "candle_time": candle,
                         "setup_candle": result["setup_candle_details"],
                     }
-                _save_state(state)
-                last_setup = setup_slot
-                log(f"EARLY_SETUP_EMAIL_SENT direction={result['action']} pattern={result['pattern']} candle={candle} slot={setup_slot}")
+                    _save_state(state)
+                    last_setup = setup_slot
+                    log(f"EARLY_SETUP_EMAIL_SENT direction={result['action']} pattern={result['pattern']} candle={candle} slot={setup_slot}")
             else:
                 log(f"NO_EARLY_SETUP reason={result.get('reason', 'already_alerted_for_setup_candle')}")
         except Exception as exc:

@@ -283,20 +283,30 @@ def evaluate_early_setup(m5, m15, now=None):
     setup = m5[-1]
     context = _context(m15)
     if len(directions) > 1:
-        names = [name for name, _ in directional]
-        return {
-            "action": "MIXED",
-            "symbol": "EUR/USD",
-            "pattern": " + ".join(names),
-            "detected_patterns": [pattern for pattern, _ in detections],
-            "pattern_candle_time": setup["datetime"].isoformat(),
-            "setup_candle_details": _candle_details(setup),
-            "context_15m": context,
-            "signal_time": current.isoformat(),
-            "reason": "Mixed bullish and bearish patterns; wait for the next completed 5m candle and choose only one clear direction",
-        }
-    direction = next(iter(directions))
-    name = directional[0][0]
+        # Resolve conflicting 5m patterns only in the direction of the
+        # completed 15m context. Never emit an unfiltered MIXED alert.
+        if context == "BULLISH":
+            directional = [(name, direction) for name, direction in directional
+                           if direction == BULLISH]
+        elif context == "BEARISH":
+            directional = [(name, direction) for name, direction in directional
+                           if direction == BEARISH]
+        else:
+            directional = []
+        if not directional:
+            return {
+                "action": "WAIT",
+                "symbol": "EUR/USD",
+                "pattern": " + ".join(name for name, _ in detections),
+                "detected_patterns": [pattern for pattern, _ in detections],
+                "pattern_candle_time": setup["datetime"].isoformat(),
+                "setup_candle_details": _candle_details(setup),
+                "context_15m": context,
+                "signal_time": current.isoformat(),
+                "reason": f"Conflicting patterns rejected: no direction aligns with 15m context={context}",
+            }
+    direction = directional[0][1]
+    name = " + ".join(pattern for pattern, _ in directional)
     aligned_context = (
         (direction == BULLISH and context == "BULLISH")
         or (direction == BEARISH and context == "BEARISH")

@@ -11,7 +11,7 @@ from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
     _remaining_signal_window, _setup_slot_key, _restore_last_setup_slot,
-    _handle_pending_recovery,
+    _handle_pending_recovery, _alert_cooldown_remaining,
 )
 
 
@@ -191,17 +191,32 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(result["action"], "WAIT")
         self.assertIn("not fully closed", result["reason"])
 
-    def test_early_setup_conflict_returns_one_mixed_setup(self):
+    def test_early_setup_conflicting_patterns_follow_bullish_15m_context(self):
         m5, m15, now = hammer_setup()
         stamp = m5[-1]["datetime"]
         m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        for i, row in enumerate(m15):
+            row["close"] = 1.0 + i * 0.01
         with patch("binary_signal_bot.strict_strategy._detect_patterns", return_value=[
             ("Bullish Engulfing", "BUY"), ("Bearish Engulfing", "SELL")
         ]):
             result = evaluate_early_setup(m5, m15, now)
-        self.assertEqual(result["action"], "MIXED")
+        self.assertEqual(result["action"], "BUY")
         self.assertIn("Bullish Engulfing", result["pattern"])
-        self.assertIn("Bearish Engulfing", result["pattern"])
+        self.assertNotIn("Bearish Engulfing", result["pattern"])
+
+    def test_early_setup_conflicting_patterns_wait_when_15m_is_flat(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-1]["datetime"]
+        m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        for row in m15:
+            row["close"] = 1.0
+        with patch("binary_signal_bot.strict_strategy._detect_patterns", return_value=[
+            ("Bullish Engulfing", "BUY"), ("Bearish Engulfing", "SELL")
+        ]):
+            result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "WAIT")
+        self.assertEqual(result["context_15m"], "FLAT")
 
     def test_mixed_email_shows_both_checks_and_no_call_rule(self):
         signal_data = {
@@ -279,6 +294,22 @@ class CandlestickBinaryTests(unittest.TestCase):
                 self.assertIsNone(_handle_pending_recovery(state, [], [], datetime.now(timezone.utc), path))
                 send.assert_not_called()
                 self.assertNotIn("pending_recovery_setup", state)
+
+    def test_normal_alert_cooldown_blocks_opposite_signal_for_five_minutes(self):
+        sent = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+        state = {"last_early_setup_alert_at": sent.isoformat()}
+        self.assertEqual(
+            _alert_cooldown_remaining(state, sent + timedelta(seconds=50)), 250
+        )
+        self.assertEqual(
+            _alert_cooldown_remaining(state, sent + timedelta(minutes=5)), 0
+        )
+
+    def test_invalid_alert_cooldown_state_does_not_block_signals(self):
+        now = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            _alert_cooldown_remaining({"last_early_setup_alert_at": "bad-time"}, now), 0
+        )
 
     def test_dedupe_uses_five_minute_slot_not_raw_timestamp(self):
         first = "2026-12-01T08:15:00+00:00"
