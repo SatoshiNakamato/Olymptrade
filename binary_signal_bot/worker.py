@@ -163,9 +163,9 @@ def _send(signal_data):
     detected_at = alert_sent_time.astimezone(IST).strftime("%I:%M:%S %p").lstrip("0")
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
     msg.set_content(
-        f"EUR/USD — CALL {action}\\n"
-        f"Detected at: {detected_at} IST\\n"
-        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\\n"
+        f"EUR/USD — CALL {action}\n"
+        f"Detected at: {detected_at} IST\n"
+        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\n"
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(sender, password)
