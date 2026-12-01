@@ -132,6 +132,17 @@ def _remaining_signal_window(candle_time, now=None):
     return max(0, int((stamp + timedelta(minutes=10) - current).total_seconds()))
 
 
+def _candle_colour(details):
+    """Describe the completed candle's OHLC colour; never use it as a filter."""
+    if not isinstance(details, dict) or "open" not in details or "close" not in details:
+        return "UNAVAILABLE"
+    if details["close"] > details["open"]:
+        return "GREEN"
+    if details["close"] < details["open"]:
+        return "RED"
+    return "DOJI"
+
+
 def _format_candle_details(details):
     if not isinstance(details, dict):
         return "unavailable"
@@ -162,6 +173,7 @@ def _send(signal_data):
         msg.set_content(
             f"DETECTED AT: {detected_label} IST\n\n"
             f"POSSIBLE {direction} RECOVERY CONFIRMATION\n\n"
+            f"PREVIOUS CANDLE: {_candle_colour(signal_data.get('confirmation_candle_details'))} (recovery confirmation)\n\n"
             f"{signal_data.get('reason', '')}\n\n"
             "Alert only. Not a certain outcome. Decide yourself whether to act."
         )
@@ -208,7 +220,8 @@ def _send(signal_data):
     plain_body = (
         f"DETECTED AT: {detected_label} IST\n\n"
         f"EUR/USD — {label}\n\n"
-        f"Patterns: {pattern}\n\n"
+        f"Patterns: {pattern}\n"
+        f"PREVIOUS CANDLE: {_candle_colour(signal_data.get('setup_candle_details'))}\n\n"
         f"{instruction}{decision}\n"
     )
     msg = EmailMessage()
@@ -221,6 +234,7 @@ def _send(signal_data):
         f"<p><strong>DETECTED AT: {detected_label} IST</strong></p>"
         f"<p>EUR/USD — {label}</p>"
         f"<p>Patterns: {pattern}</p>"
+        f"<p>PREVIOUS CANDLE: {_candle_colour(signal_data.get('setup_candle_details'))}</p>"
         + "".join(f"<p>{line}</p>" for line in html_lines)
         + (f"<p>{decision.strip()}</p>" if decision else "")
         + "</body></html>",

@@ -322,6 +322,7 @@ class CandlestickBinaryTests(unittest.TestCase):
     def test_email_contains_simple_manual_up_confirmation_rule(self):
         signal_data = {
             "action": "BUY", "pattern": "Hammer",
+            "setup_candle_details": {"open": 1.1, "close": 1.2},
             "alert_sent_time": "2026-12-01T08:00:23+00:00",
         }
         with patch.dict(os.environ, {
@@ -334,6 +335,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(message["Subject"], "EUR/USD — EARLY SETUP CALL UP")
         body = message.get_body(preferencelist=("plain",)).get_content()
         self.assertIn("bigger GREEN body than the setup candle OR a longer LOWER wick", body)
+        self.assertIn("PREVIOUS CANDLE: GREEN", body)
         self.assertIn("WAIT FOR IT TO CLOSE", body)
         self.assertNotIn("small body", body.lower())
         self.assertNotIn("long upper wick", body.lower())
@@ -343,6 +345,7 @@ class CandlestickBinaryTests(unittest.TestCase):
     def test_email_contains_mirrored_manual_down_confirmation_rule(self):
         signal_data = {
             "action": "SELL", "pattern": "Shooting Star",
+            "setup_candle_details": {"open": 1.2, "close": 1.1},
             "alert_sent_time": "2026-12-01T08:00:23+00:00",
         }
         with patch.dict(os.environ, {
@@ -355,6 +358,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(message["Subject"], "EUR/USD — EARLY SETUP CALL DOWN")
         body = message.get_body(preferencelist=("plain",)).get_content()
         self.assertIn("bigger RED body than the setup candle OR a longer UPPER wick", body)
+        self.assertIn("PREVIOUS CANDLE: RED", body)
         self.assertIn("WAIT FOR IT TO CLOSE", body)
 
     def test_worker_imports_recovery_evaluator(self):
@@ -363,6 +367,7 @@ class CandlestickBinaryTests(unittest.TestCase):
     def test_martingale_email_uses_real_line_breaks(self):
         signal_data = {
             "action": "BUY", "recovery_confirmation": True,
+            "confirmation_candle_details": {"open": 1.2, "close": 1.1},
             "reason": "Red candle with lower-wick rejection",
             "alert_sent_time": "2026-12-01T08:00:23+00:00",
         }
@@ -376,6 +381,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(message["Subject"], "EUR/USD — MARTINGALE UP")
         body = message.get_content()
         self.assertIn("DETECTED AT:", body)
+        self.assertIn("PREVIOUS CANDLE: RED (recovery confirmation)", body)
         self.assertIn("POSSIBLE UP RECOVERY CONFIRMATION", body)
 
     def test_up_recovery_requires_red_rejection_wick_and_bullish_15m(self):
@@ -387,6 +393,8 @@ class CandlestickBinaryTests(unittest.TestCase):
         result = evaluate_recovery_confirmation("BUY", setup, confirm, m15, now)
         self.assertEqual(result["action"], "BUY")
         self.assertTrue(result["recovery_confirmation"])
+        self.assertEqual(result["confirmation_candle_details"]["open"], confirm["open"])
+        self.assertEqual(result["confirmation_candle_details"]["close"], confirm["close"])
 
     def test_recovery_rejected_when_15m_context_opposes(self):
         m5, m15, now = hammer_setup()
