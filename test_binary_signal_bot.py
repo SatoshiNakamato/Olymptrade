@@ -204,7 +204,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         body = message.get_content()
         self.assertIn("SECOND-CHANCE SETUP", body)
         self.assertIn("B grade — lowest available stake only", body)
-        self.assertIn("do not double", body)
+        self.assertIn("Do not double", body)
         self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
 
     def test_email_down_subject(self):
@@ -222,7 +222,7 @@ class CandlestickBinaryTests(unittest.TestCase):
             _send(signal_data)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         self.assertEqual(message["Subject"], "Call Down")
-        self.assertIn("Pattern: Shooting Star", message.get_content())
+        self.assertIn("Primary pattern: Shooting Star", message.get_content())
 
 
 if __name__ == "__main__":
