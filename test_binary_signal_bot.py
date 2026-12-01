@@ -45,6 +45,8 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(result["pattern"], "Hammer")
         self.assertEqual(result["expiry_minutes"], 5)
         self.assertIn("confirmation", result["reason"].lower())
+        self.assertGreaterEqual(result["quality_score"], 65)
+        self.assertIn(result["quality_grade"], {"A+", "A", "B"})
 
     def test_hammer_without_breakout_confirmation_waits(self):
         m5, m15, now = hammer_setup()
@@ -108,6 +110,8 @@ class CandlestickBinaryTests(unittest.TestCase):
             "pattern_candle_time": "2026-11-30T10:20:00+00:00",
             "candle_time": "2026-11-30T10:25:00+00:00",
             "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
+            "quality_score": 82, "quality_grade": "A",
+            "quality_components": {"pattern": 19, "confirmation": 25},
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -119,6 +123,8 @@ class CandlestickBinaryTests(unittest.TestCase):
         body = message.get_content()
         self.assertEqual(message["Subject"], "Call Up")
         self.assertIn("Pattern: Hammer", body)
+        self.assertIn("Signal quality: 82/100 (A)", body)
+        self.assertIn("Quality breakdown:", body)
         self.assertIn("Suggested next-candle expiry: 5 minutes", body)
         self.assertIn("4 min 25 sec", body)
 
