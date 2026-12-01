@@ -101,22 +101,24 @@ def _resolve_pending_outcome(m5, state):
     if candle is None:
         return None
     if candle["close"] == candle["open"]:
-        outcome = "DOJI"
+        check = "DOJI"
     elif (expected_direction == "BUY" and candle["close"] > candle["open"]) or (
         expected_direction == "SELL" and candle["close"] < candle["open"]
     ):
-        outcome = "WIN"
+        check = "DIRECTION_MATCH"
     else:
-        outcome = "LOSS"
+        check = "DIRECTION_MISMATCH"
+    # Candle colour is not a binary-options result: entry quote and exact expiry
+    # settlement are unknown. Never call this WIN/LOSS or use it for recovery.
     state["previous_outcome"] = {
-        "outcome": outcome,
+        "direction_check": check,
         "pattern": pending.get("pattern"),
         "action": expected_direction,
         "outcome_candle_time": outcome_open.isoformat(),
     }
-    state["recovery_after_loss"] = outcome == "LOSS"
     state.pop("pending_signal", None)
-    return outcome
+    state.pop("recovery_after_loss", None)
+    return check
 
 
 def _format_candle_details(details):
@@ -147,10 +149,11 @@ def _send(signal_data):
     remaining = signal_data["suggested_expiry_seconds"]
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
     detected = signal_data.get("detected_patterns") or [signal_data["pattern"]]
+    previous_check = signal_data.get("previous_direction_check")
     recovery_note = (
-        "SECOND-CHANCE SETUP: the previous signal lost; this is a fresh, independent setup.\n"
-        if signal_data.get("recovery_after_loss") else
-        "Recovery status: no previous losing signal is pending.\n"
+        f"Previous candle direction check: {previous_check}. This is NOT a confirmed binary-options result.\\n"
+        if previous_check else
+        "Previous candle direction check: unavailable. No broker-confirmed result is recorded.\\n"
     )
     grade = signal_data.get("quality_grade")
     stake_note = (
@@ -238,14 +241,18 @@ def main():
                     log(f"SIGNAL_REJECTED_EARLY candle={candle}")
                 else:
                     result["suggested_expiry_seconds"] = max(0, 300 - max(0, int(age)))
-                    result["recovery_after_loss"] = bool(state.get("recovery_after_loss"))
+                    previous = state.get("previous_outcome")
+                    result["previous_direction_check"] = (
+                        previous.get("direction_check") if isinstance(previous, dict) else None
+                    )
                     _send(result)
                     state["last_emailed_candle"] = candle
                     state["pending_signal"] = {
                         "action": result["action"], "pattern": result["pattern"],
                         "candle_time": candle,
                     }
-                    state["recovery_after_loss"] = False
+                    state.pop("recovery_after_loss", None)
+                    state.pop("previous_outcome", None)
                     _save_state(state)
                     last_candle = candle
                     log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle} second_chance={result['recovery_after_loss']} alert_delay_seconds={max(0,int(age))} next_candle_seconds_left={result['suggested_expiry_seconds']}")
