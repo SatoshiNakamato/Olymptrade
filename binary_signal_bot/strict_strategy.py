@@ -155,6 +155,42 @@ def _context(m15):
     return "FLAT"
 
 
+
+def _quality_score(pattern_name, direction, confirm, setup, context):
+    """Transparent heuristic quality score; it is not a win probability."""
+    if pattern_name in {"Three White Soldiers", "Three Black Crows"}:
+        pattern_points = 20
+    elif pattern_name in {"Morning Star", "Evening Star", "Bullish Engulfing",
+                          "Bearish Engulfing", "Piercing Line", "Dark Cloud Cover",
+                          "Tweezer Top", "Tweezer Bottom"}:
+        pattern_points = 19
+    elif pattern_name in {"Hammer", "Hanging Man", "Shooting Star",
+                          "Dragonfly Doji", "Gravestone Doji"}:
+        pattern_points = 18
+    else:
+        pattern_points = 16
+    span = _range(confirm)
+    body_ratio = (_body(confirm) / span) if span > 0 else 0.0
+    structure_points = 15 if body_ratio >= 0.70 else 12 if body_ratio >= 0.55 else 9 if body_ratio >= 0.40 else 6
+    if (direction == BULLISH and context == "BULLISH") or (direction == BEARISH and context == "BEARISH"):
+        context_points = 20
+    elif context == "FLAT":
+        context_points = 10
+    else:
+        context_points = 0
+    setup_span = _range(setup)
+    size_points = 10 if setup_span > 0 and span <= setup_span * 1.5 else 6
+    confirmation_points = 25
+    freshness_points = 10
+    total = min(100, pattern_points + structure_points + context_points + size_points + confirmation_points + freshness_points)
+    grade = "A+" if total >= 85 else "A" if total >= 75 else "B" if total >= 65 else "C"
+    return total, grade, {
+        "pattern": pattern_points, "confirmation": confirmation_points,
+        "15m_context": context_points, "candle_structure": structure_points,
+        "candle_size": size_points, "freshness": freshness_points,
+    }
+
+
 def evaluate_strict(m5, m15, now=None):
     """Evaluate a completed 5m pattern and a separate completed confirmation candle."""
     if len(m5) < 20 or len(m15) < 4:
@@ -205,9 +241,23 @@ def evaluate_strict(m5, m15, now=None):
     if setup_range <= 0 or confirm_range > setup_range * 2.5:
         return {"action": "WAIT", "reason": f"{pattern_name}: confirmation candle is oversized; avoid chasing"}
     context = _context(m15)
+    quality_score, quality_grade, quality_components = _quality_score(
+        pattern_name, direction, confirm, mother, context
+    )
+    if quality_score < 75:
+        return {
+            "action": "WAIT",
+            "reason": f"{pattern_name}: signal quality {quality_score}/100 ({quality_grade}) is below the A-grade threshold",
+            "quality_score": quality_score,
+            "quality_grade": quality_grade,
+            "quality_components": quality_components,
+        }
     stamp = confirm["datetime"]
     return {
         "action": action,
+        "quality_score": quality_score,
+        "quality_grade": quality_grade,
+        "quality_components": quality_components,
         "symbol": "EUR/USD",
         "pattern": pattern_name,
         "pattern_candle_time": pattern_candle["datetime"].isoformat(),
