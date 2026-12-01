@@ -62,7 +62,7 @@ class CandlestickBinaryTests(unittest.TestCase):
 
     def test_latest_incomplete_confirmation_candle_is_rejected(self):
         m5, m15, now = hammer_setup()
-        result = evaluate_strict(m5, m15, now - timedelta(minutes=1))
+        result = evaluate_strict(m5, m15, now - timedelta(minutes=2))
         self.assertEqual(result["action"], "WAIT")
         self.assertIn("not fully closed", result["reason"])
 
