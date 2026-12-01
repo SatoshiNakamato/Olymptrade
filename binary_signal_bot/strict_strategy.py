@@ -310,6 +310,48 @@ def evaluate_early_setup(m5, m15, now=None):
     }
 
 
+
+def evaluate_recovery_confirmation(direction, setup_candle, confirmation, m15, now=None):
+    """Conservative opposite-colour recovery filter; never a certainty claim."""
+    if direction not in {"BUY", "SELL"} or not isinstance(setup_candle, dict):
+        return {"action": "WAIT", "reason": "Invalid recovery setup"}
+    if len(m15) < 4:
+        return {"action": "WAIT", "reason": "Insufficient 15m context"}
+    m15 = sorted(m15, key=lambda row: row["datetime"])
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    if (confirmation["datetime"] + timedelta(minutes=5) > current
+            or m15[-1]["datetime"] + timedelta(minutes=15) > current):
+        return {"action": "WAIT", "reason": "Recovery confirmation candle is not fully closed"}
+    context = _context(m15)
+    aligned = (direction == "BUY" and context == "BULLISH") or (direction == "SELL" and context == "BEARISH")
+    if not aligned:
+        return {"action": "WAIT", "reason": "15m context does not align with recovery direction"}
+    span = _range(confirmation)
+    if span <= 0:
+        return {"action": "WAIT", "reason": "Invalid confirmation candle range"}
+    body = _body(confirmation)
+    if body / span > 0.60:
+        return {"action": "WAIT", "reason": "Opposite-colour candle has a strong body; recovery rejected"}
+    if direction == "BUY":
+        valid = (_bear(confirmation) and _lower(confirmation) >= span * 0.40
+                 and confirmation["close"] >= confirmation["low"] + span * 0.60
+                 and confirmation["close"] > setup_candle["low"])
+        wick = "lower"
+    else:
+        valid = (_bull(confirmation) and _upper(confirmation) >= span * 0.40
+                 and confirmation["close"] <= confirmation["high"] - span * 0.60
+                 and confirmation["close"] < setup_candle["high"])
+        wick = "upper"
+    if not valid:
+        return {"action": "WAIT", "reason": "Opposite-colour candle lacks the required rejection wick and close location"}
+    return {
+        "action": direction, "recovery_confirmation": True,
+        "context_15m": context, "confirmation_candle_time": confirmation["datetime"].isoformat(),
+        "reason": f"Possible recovery confirmation: opposite-colour candle shows a long {wick} rejection wick and 15m context aligns; not a guarantee",
+    }
+
 def evaluate_strict(m5, m15, now=None):
     """Evaluate all patterns on a completed setup candle plus confirmation."""
     if len(m5) < 20 or len(m15) < 4:
