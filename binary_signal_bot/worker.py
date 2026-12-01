@@ -161,7 +161,7 @@ def _send(signal_data):
         msg["From"], msg["To"] = sender, recipient
         msg.set_content(
             f"DETECTED AT: {detected_label} IST\n\n"
-            f"POSSIBLE {direction} RECOVERY CONFIRMATION\\n\\n"
+            f"POSSIBLE {direction} RECOVERY CONFIRMATION\n\n"
             f"{signal_data.get('reason', '')}\n\n"
             "Alert only. Not a certain outcome. Decide yourself whether to act."
         )
