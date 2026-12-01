@@ -153,9 +153,9 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(message["Subject"], "Call Up")
         self.assertEqual(
             body,
-            "EUR/USD — CALL UP\\n"
-            "Detected at: 1:30:23 PM IST\\n"
-            "Time remaining: 4 min 36 sec\\n",
+            "EUR/USD — CALL UP\n"
+            "Detected at: 1:30:23 PM IST\n"
+            "Time remaining: 4 min 36 sec\n",
         )
         self.assertNotIn("pattern", body.lower())
         self.assertNotIn("quality", body.lower())
