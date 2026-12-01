@@ -9,7 +9,7 @@ from binary_signal_bot.strict_strategy import evaluate_strict, _pattern, _detect
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
-    _remaining_signal_window, MIN_ENTRY_SECONDS_LEFT,
+    _remaining_signal_window,
 )
 
 
@@ -90,12 +90,11 @@ class CandlestickBinaryTests(unittest.TestCase):
     def test_insufficient_history_fails_closed(self):
         self.assertEqual(evaluate_strict([], [])["action"], "WAIT")
 
-    def test_signal_window_countdown_and_late_entry_floor(self):
+    def test_signal_window_countdown(self):
         candle_open = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
         self.assertEqual(_remaining_signal_window(candle_open.isoformat(), candle_open), 600)
         self.assertEqual(_remaining_signal_window(candle_open.isoformat(), candle_open + timedelta(minutes=5, seconds=30)), 270)
         self.assertEqual(_remaining_signal_window(candle_open.isoformat(), candle_open + timedelta(minutes=10)), 0)
-        self.assertEqual(MIN_ENTRY_SECONDS_LEFT, 270)
 
     def test_last_emailed_candle_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -136,6 +135,7 @@ class CandlestickBinaryTests(unittest.TestCase):
             "pattern_candle_time": "2026-11-30T10:20:00+00:00",
             "candle_time": "2026-11-30T10:25:00+00:00",
             "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
+            "alert_sent_time": "2026-11-30T10:29:35+00:00",
             "quality_score": 82, "quality_grade": "A",
             "quality_components": {"pattern_strength": 20, "confirmation_strength": 25},
             "detected_patterns": ["Hammer", "Dragonfly Doji"],
@@ -165,8 +165,12 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertIn("Confirmation candle OHLC:", body)
         self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
         self.assertIn("Suggested trade duration: 5 minutes from your entry", body)
-        self.assertIn("Time remaining in target next candle: 4 min 25 sec", body)
+        self.assertIn("Alert sent time (IST): 2026-11-30 04:29:35 AM IST", body)
+        self.assertIn("Alert sent time (UTC): 2026-11-30 10:29:35 UTC", body)
+        self.assertIn("Time remaining in target next candle at alert: 4 min 25 sec (265 seconds)", body)
         self.assertIn("duration starts when you enter", body)
+        self.assertIn("decide your entry/expiry", body)
+        self.assertNotIn("Only consider entry when at least 4 min 30 sec remain", body)
 
     def test_pending_call_is_direction_mismatch_not_a_claimed_binary_loss(self):
         m5, _, _ = hammer_setup()
