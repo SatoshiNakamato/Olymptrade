@@ -10,6 +10,9 @@ IST = ZoneInfo("Asia/Kolkata")
 NEW_YORK = ZoneInfo("America/New_York")
 STOP = False
 POLL_SECONDS = 20
+# Keep alerts early enough that a 5-minute entry duration remains close to
+# the intended next-candle window. Skip late signals rather than rush entry.
+MIN_ENTRY_SECONDS_LEFT = 270
 SCAN_START = clock_time(11, 30)
 FX_FRIDAY_CLOSE = clock_time(17, 0)
 FX_SUNDAY_OPEN = clock_time(17, 5)
@@ -121,6 +124,17 @@ def _resolve_pending_outcome(m5, state):
     return check
 
 
+def _remaining_signal_window(candle_time, now=None):
+    """Seconds left until the candle immediately after confirmation closes."""
+    stamp = datetime.fromisoformat(candle_time.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return max(0, int((stamp + timedelta(minutes=10) - current).total_seconds()))
+
+
 def _format_candle_details(details):
     if not isinstance(details, dict):
         return "unavailable"
@@ -160,6 +174,8 @@ def _send(signal_data):
         "B grade — lowest available stake only; elevated risk."
         if grade == "B" else
         "A/A+ grade — follow your pre-set stake limit; do not increase after a loss."
+        if grade in {"A", "A+"} else
+        "Quality grade unavailable — do not trade this alert; verify the signal first."
     )
     msg.set_content(
         f"EUR/USD — CALL {action}\n\n"
@@ -173,8 +189,10 @@ def _send(signal_data):
         f"Confirmation candle closed (IST): {candle_clock}\n"
         f"Confirmation candle OHLC: {_format_candle_details(signal_data.get('confirmation_candle_details'))}\n"
         f"15m context: {signal_data['context_15m']}\n"
-        f"Suggested next-candle expiry: 5 minutes\n"
-        f"Time remaining in next candle: {remaining_minutes} min {remaining_seconds} sec\n"
+        f"Suggested trade duration: 5 minutes from your entry\n"
+        f"Time remaining in target next candle: {remaining_minutes} min {remaining_seconds} sec\n"
+        "IMPORTANT: the 5-minute trade duration starts when you enter, not when the candle opens. "
+        "The trade can expire after the target candle closes. Only consider entry when at least 4 min 30 sec remain; otherwise skip.\n"
         f"Martingale assessment: NOT RECOMMENDED — no candlestick pattern makes the next candle certain. Do not double or increase stake to recover losses.\n"
         f"{recovery_note}\n"
         "This signal predicts the candle immediately after the confirmation candle. "
@@ -234,13 +252,11 @@ def main():
             candle = result.get("candle_time")
             if result.get("action") in {"BUY", "SELL"} and candle and candle != last_candle:
                 candle_dt = datetime.fromisoformat(candle.replace("Z", "+00:00"))
-                age = (datetime.now(timezone.utc) - candle_dt).total_seconds() - 300
-                if age >= 300:
-                    log(f"SIGNAL_EXPIRED direction={result['action']} candle={candle} age_seconds={int(age)}")
-                elif age < -5:
-                    log(f"SIGNAL_REJECTED_EARLY candle={candle}")
+                remaining = _remaining_signal_window(candle, datetime.now(timezone.utc))
+                if remaining < MIN_ENTRY_SECONDS_LEFT:
+                    log(f"SIGNAL_REJECTED_LATE direction={result['action']} candle={candle} target_candle_seconds_left={remaining} minimum_required={MIN_ENTRY_SECONDS_LEFT}")
                 else:
-                    result["suggested_expiry_seconds"] = max(0, 300 - max(0, int(age)))
+                    result["suggested_expiry_seconds"] = remaining
                     previous = state.get("previous_outcome")
                     result["previous_direction_check"] = (
                         previous.get("direction_check") if isinstance(previous, dict) else None
