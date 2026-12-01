@@ -80,7 +80,10 @@ def _validate_freshness(rows, minutes, now=None, interval=None):
     else:
         current = current.astimezone(timezone.utc)
     age = current - (rows[-1]["datetime"] + timedelta(minutes=minutes))
-    max_age = timedelta(seconds=FRESHNESS_GRACE_SECONDS)
+    # The 5m setup must be acted on soon after it closes; the 15m context candle
+    # naturally remains the latest completed candle throughout the next 15m bar.
+    max_age = (timedelta(seconds=FRESHNESS_GRACE_SECONDS) if minutes == 5 else
+               timedelta(minutes=minutes, seconds=FRESHNESS_GRACE_SECONDS))
     label = interval or f"{minutes}m"
     if age < timedelta(seconds=-30) or age > max_age:
         raise MarketDataError(
