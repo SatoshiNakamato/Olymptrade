@@ -165,7 +165,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertIn("Confirmation candle OHLC:", body)
         self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
         self.assertIn("Suggested trade duration: 5 minutes from your entry", body)
-        self.assertIn("Alert sent time (IST): 2026-11-30 04:29:35 AM IST", body)
+        self.assertIn("Alert sent time (IST): 2026-11-30 03:59:35 PM IST", body)
         self.assertIn("Alert sent time (UTC): 2026-11-30 10:29:35 UTC", body)
         self.assertIn("Time remaining in target next candle at alert: 4 min 25 sec (265 seconds)", body)
         self.assertIn("duration starts when you enter", body)
