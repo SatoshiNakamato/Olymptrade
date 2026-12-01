@@ -1,0 +1,28 @@
+name: Binary bot tests
+
+on:
+  pull_request:
+    paths:
+      - "binary_signal_bot/**"
+      - "test_binary_signal_bot.py"
+      - "test_eurusd_data_integrity.py"
+      - ".github/workflows/test-binary-bot.yml"
+  push:
+    branches: [main]
+    paths:
+      - "binary_signal_bot/**"
+      - "test_binary_signal_bot.py"
+      - "test_eurusd_data_integrity.py"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compile
+        run: python -m compileall -q binary_signal_bot
+      - name: Run binary bot tests
+        run: python -m unittest -v test_binary_signal_bot.py test_eurusd_data_integrity.py
