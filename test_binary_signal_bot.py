@@ -129,24 +129,18 @@ class CandlestickBinaryTests(unittest.TestCase):
         monday_start = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
         self.assertEqual(_seconds_until_start(saturday), (monday_start - saturday).total_seconds())
 
-    def test_email_includes_pattern_and_next_candle_expiry(self):
+    def test_email_is_compact_and_shows_detection_time_and_remaining(self):
         signal_data = {
-            "action": "BUY", "pattern": "Hammer",
-            "pattern_candle_time": "2026-11-30T10:20:00+00:00",
-            "candle_time": "2026-11-30T10:25:00+00:00",
-            "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
-            "alert_sent_time": "2026-11-30T10:29:35+00:00",
-            "quality_score": 82, "quality_grade": "A",
-            "quality_components": {"pattern_strength": 20, "confirmation_strength": 25},
-            "detected_patterns": ["Hammer", "Dragonfly Doji"],
-            "pattern_candle_details": {
-                "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085,
-                "body": 0.005, "upper_wick": 0.005, "lower_wick": 0.01, "range": 0.02,
-            },
-            "confirmation_candle_details": {
-                "open": 1.085, "high": 1.10, "low": 1.084, "close": 1.099,
-                "body": 0.014, "upper_wick": 0.001, "lower_wick": 0.001, "range": 0.016,
-            },
+            "action": "BUY", "pattern": "Inside Bar",
+            "pattern_candle_time": "2026-12-01T07:50:00+00:00",
+            "candle_time": "2026-12-01T07:55:00+00:00",
+            "context_15m": "BULLISH", "suggested_expiry_seconds": 276,
+            "alert_sent_time": "2026-12-01T08:00:23+00:00",
+            "quality_score": 92, "quality_grade": "A+",
+            "detected_patterns": ["Inside Bar"],
+            "quality_components": {"confirmation_strength": 25},
+            "pattern_candle_details": {"open": 1.09},
+            "confirmation_candle_details": {"open": 1.09},
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -157,20 +151,16 @@ class CandlestickBinaryTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
         self.assertEqual(message["Subject"], "Call Up")
-        self.assertIn("Primary pattern: Hammer", body)
-        self.assertIn("Signal quality: 82/100 (A)", body)
-        self.assertIn("Quality breakdown:", body)
-        self.assertIn("All detected patterns: Hammer, Dragonfly Doji", body)
-        self.assertIn("Pattern candle OHLC:", body)
-        self.assertIn("Confirmation candle OHLC:", body)
-        self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
-        self.assertIn("Suggested trade duration: 5 minutes from your entry", body)
-        self.assertIn("Alert sent time (IST): 2026-11-30 03:59:35 PM IST", body)
-        self.assertIn("Alert sent time (UTC): 2026-11-30 10:29:35 UTC", body)
-        self.assertIn("Time remaining in target next candle at alert: 4 min 25 sec (265 seconds)", body)
-        self.assertIn("duration starts when you enter", body)
-        self.assertIn("decide your entry/expiry", body)
-        self.assertNotIn("Only consider entry when at least 4 min 30 sec remain", body)
+        self.assertEqual(
+            body,
+            "EUR/USD — CALL UP\\n"
+            "Detected at: 1:30:23 PM IST\\n"
+            "Time remaining: 4 min 36 sec\\n",
+        )
+        self.assertNotIn("pattern", body.lower())
+        self.assertNotIn("quality", body.lower())
+        self.assertNotIn("Martingale", body)
+        self.assertNotIn("Suggested trade duration", body)
 
     def test_pending_call_is_direction_mismatch_not_a_claimed_binary_loss(self):
         m5, _, _ = hammer_setup()
