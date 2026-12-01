@@ -11,7 +11,7 @@ from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
     _remaining_signal_window, _setup_slot_key, _restore_last_setup_slot,
-    _handle_pending_recovery,
+    _handle_pending_recovery, _alert_cooldown_remaining,
 )
 
 
@@ -294,6 +294,22 @@ class CandlestickBinaryTests(unittest.TestCase):
                 self.assertIsNone(_handle_pending_recovery(state, [], [], datetime.now(timezone.utc), path))
                 send.assert_not_called()
                 self.assertNotIn("pending_recovery_setup", state)
+
+    def test_normal_alert_cooldown_blocks_opposite_signal_for_five_minutes(self):
+        sent = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+        state = {"last_early_setup_alert_at": sent.isoformat()}
+        self.assertEqual(
+            _alert_cooldown_remaining(state, sent + timedelta(seconds=50)), 250
+        )
+        self.assertEqual(
+            _alert_cooldown_remaining(state, sent + timedelta(minutes=5)), 0
+        )
+
+    def test_invalid_alert_cooldown_state_does_not_block_signals(self):
+        now = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            _alert_cooldown_remaining({"last_early_setup_alert_at": "bad-time"}, now), 0
+        )
 
     def test_dedupe_uses_five_minute_slot_not_raw_timestamp(self):
         first = "2026-12-01T08:15:00+00:00"
