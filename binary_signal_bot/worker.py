@@ -157,7 +157,7 @@ def _send(signal_data):
             detected_at = detected_at.replace(tzinfo=timezone.utc)
         detected_label = detected_at.astimezone(IST).strftime("%I:%M:%S %p").lstrip("0")
         msg = EmailMessage()
-        msg["Subject"] = f"EUR/USD — POSSIBLE {direction} RECOVERY CONFIRMATION"
+        msg["Subject"] = f"EUR/USD — MARTINGALE {direction}"
         msg["From"], msg["To"] = sender, recipient
         msg.set_content(
             f"DETECTED AT: {detected_label} IST\\n\\n"
