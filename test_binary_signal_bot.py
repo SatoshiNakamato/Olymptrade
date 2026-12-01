@@ -10,7 +10,8 @@ from binary_signal_bot import worker as binary_worker
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
-    _remaining_signal_window, _setup_slot_key,
+    _remaining_signal_window, _setup_slot_key, _restore_last_setup_slot,
+    _handle_pending_recovery,
 )
 
 
@@ -177,6 +178,64 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertIn("bigger GREEN body", body)
         self.assertIn("bigger RED body", body)
         self.assertIn("If both or neither qualify, NO CALL", body)
+
+    def test_saved_setup_slot_is_restored_after_restart(self):
+        saved_slot = _setup_slot_key("2026-12-01T08:15:00+00:00")
+        restored = _restore_last_setup_slot({
+            "last_early_setup_slot": saved_slot,
+            "last_early_setup_candle": "2026-12-01T08:15:00+00:00",
+        })
+        self.assertEqual(restored, saved_slot)
+        self.assertEqual(
+            _restore_last_setup_slot({"last_early_setup_candle": "2026-12-01T08:15:00+00:00"}),
+            saved_slot,
+        )
+
+    def test_pending_recovery_sends_once_and_clears_state(self):
+        setup_time = datetime(2026, 12, 1, 8, 15, tzinfo=timezone.utc)
+        confirmation = candle(setup_time + timedelta(minutes=5), 1.1, 1.102, 1.098, 1.099)
+        state = {
+            "pending_recovery_setup": {
+                "direction": "BUY",
+                "candle_time": setup_time.isoformat(),
+                "setup_candle": {"low": 1.09, "high": 1.11},
+            }
+        }
+        recovery = {
+            "action": "BUY", "recovery_confirmation": True, "reason": "test recovery"
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            with patch("binary_signal_bot.worker.evaluate_recovery_confirmation", return_value=recovery) as evaluate, \
+                 patch("binary_signal_bot.worker._send") as send:
+                result = _handle_pending_recovery(
+                    state, [confirmation], [], setup_time + timedelta(minutes=10), path
+                )
+                self.assertIs(result, recovery)
+                evaluate.assert_called_once()
+                send.assert_called_once()
+                self.assertNotIn("pending_recovery_setup", state)
+                with open(path, encoding="utf-8") as handle:
+                    self.assertNotIn("pending_recovery_setup", json.load(handle))
+                self.assertIsNone(_handle_pending_recovery(
+                    state, [confirmation], [], setup_time + timedelta(minutes=11), path
+                ))
+                send.assert_called_once()
+
+    def test_invalid_pending_recovery_does_not_send_email(self):
+        state = {
+            "pending_recovery_setup": {
+                "direction": "BUY",
+                "candle_time": "not-a-timestamp",
+                "setup_candle": {"low": 1.09, "high": 1.11},
+            }
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "state.json")
+            with patch("binary_signal_bot.worker._send") as send:
+                self.assertIsNone(_handle_pending_recovery(state, [], [], datetime.now(timezone.utc), path))
+                send.assert_not_called()
+                self.assertNotIn("pending_recovery_setup", state)
 
     def test_dedupe_uses_five_minute_slot_not_raw_timestamp(self):
         first = "2026-12-01T08:15:00+00:00"
