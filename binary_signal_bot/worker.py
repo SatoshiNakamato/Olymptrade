@@ -4,7 +4,7 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 from .data import fetch_closed_candles
-from .strict_strategy import evaluate_strict
+from .strict_strategy import evaluate_early_setup
 
 IST = ZoneInfo("Asia/Kolkata")
 NEW_YORK = ZoneInfo("America/New_York")
@@ -151,64 +151,46 @@ def _send(signal_data):
     if not sender or not password or not recipient:
         raise RuntimeError("Missing GMAIL_SENDER, GMAIL_APP_PASSWORD or ALERT_TO environment variable")
     action = "UP" if signal_data["action"] == "BUY" else "DOWN"
-    msg = EmailMessage()
-    msg["Subject"] = "Call Up" if action == "UP" else "Call Down"
-    msg["From"], msg["To"] = sender, recipient
-    confirm_close = datetime.fromisoformat(signal_data["candle_time"].replace("Z", "+00:00")) + timedelta(minutes=5)
-    confirm_close_ist = confirm_close.astimezone(IST)
-    candle_clock = confirm_close_ist.strftime("%I:%M:%S %p").lstrip("0")
-    remaining = max(0, int(signal_data["suggested_expiry_seconds"]))
-    remaining_minutes, remaining_seconds = divmod(remaining, 60)
-    alert_sent_time = datetime.fromisoformat(
+    detected_at = datetime.fromisoformat(
         signal_data.get("alert_sent_time", datetime.now(timezone.utc).isoformat())
     )
-    if alert_sent_time.tzinfo is None:
-        alert_sent_time = alert_sent_time.replace(tzinfo=timezone.utc)
-    alert_sent_utc = alert_sent_time.astimezone(timezone.utc)
-    alert_sent_ist = alert_sent_time.astimezone(IST)
-    detected = signal_data.get("detected_patterns") or [signal_data["pattern"]]
-    previous_check = signal_data.get("previous_direction_check")
-    recovery_note = (
-        f"Previous candle direction check: {previous_check}. This is NOT a confirmed binary-options result.\n"
-        if previous_check else
-        "Previous candle direction check: unavailable. No broker-confirmed result is recorded.\n"
+    if detected_at.tzinfo is None:
+        detected_at = detected_at.replace(tzinfo=timezone.utc)
+    detected_label = detected_at.astimezone(IST).strftime("%I:%M:%S %p").lstrip("0")
+    pattern = signal_data.get("pattern") or "Candlestick pattern"
+    if action == "UP":
+        instruction = (
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\n"
+            "CALL UP check: bigger GREEN body than the setup candle OR a longer LOWER wick."
+        )
+    else:
+        instruction = (
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\n"
+            "CALL DOWN check: bigger RED body than the setup candle OR a longer UPPER wick."
+        )
+    plain_body = (
+        f"DETECTED AT: {detected_label} IST\n\n"
+        f"EUR/USD — EARLY SETUP: CALL {action}\n\n"
+        f"Pattern: {pattern}\n\n"
+        f"{instruction}\n"
     )
-    grade = signal_data.get("quality_grade")
-    stake_note = (
-        "B grade — lowest available stake only; elevated risk."
-        if grade == "B" else
-        "A/A+ grade — follow your pre-set stake limit; do not increase after a loss."
-        if grade in {"A", "A+"} else
-        "Quality grade unavailable — do not trade this alert; verify the signal first."
-    )
-    msg.set_content(
-        f"EUR/USD — CALL {action}\n\n"
-        f"Primary pattern: {signal_data['pattern']}\n"
-        f"All detected patterns: {', '.join(detected)}\n"
-        f"Signal quality: {signal_data.get('quality_score', 'N/A')}/100 ({grade or 'N/A'})\n"
-        f"Stake caution: {stake_note}\n"
-        f"Quality breakdown: {signal_data.get('quality_components', {})}\n"
-        f"Pattern candle: {signal_data['pattern_candle_time']}\n"
-        f"Pattern candle OHLC: {_format_candle_details(signal_data.get('pattern_candle_details'))}\n"
-        f"Confirmation candle closed (IST): {candle_clock}\n"
-        f"Confirmation candle OHLC: {_format_candle_details(signal_data.get('confirmation_candle_details'))}\n"
-        f"15m context: {signal_data['context_15m']}\n"
-        f"Alert sent time (IST): {alert_sent_ist.strftime('%Y-%m-%d %I:%M:%S %p %Z')}\n"
-        f"Alert sent time (UTC): {alert_sent_utc.strftime('%Y-%m-%d %H:%M:%S UTC')}\n"
-        f"Time remaining in target next candle at alert: {remaining_minutes} min {remaining_seconds} sec ({remaining} seconds)\n"
-        f"Suggested trade duration: 5 minutes from your entry\n"
-        "Timing note: the remaining time above is measured when this alert is generated. "
-        "The 5-minute trade duration starts when you enter, not when the candle opens. "
-        "Use these timestamps to compare with the LIVE Olymptrade chart and decide your entry/expiry.\n"
-        f"Martingale assessment: NOT RECOMMENDED — no candlestick pattern makes the next candle certain. Do not double or increase stake to recover losses.\n"
-        f"{recovery_note}\n"
-        "This signal predicts the candle immediately after the confirmation candle. "
-        "Check the LIVE Olymptrade EUR/USD quote before acting."
+    msg = EmailMessage()
+    msg["Subject"] = f"EUR/USD — EARLY SETUP CALL {action}"
+    msg["From"], msg["To"] = sender, recipient
+    msg.set_content(plain_body)
+    msg.add_alternative(
+        "<html><body>"
+        f"<p><strong>DETECTED AT: {detected_label} IST</strong></p>"
+        f"<p>EUR/USD — EARLY SETUP: CALL {action}</p>"
+        f"<p>Pattern: {pattern}</p>"
+        f"<p>NEXT CANDLE: WAIT FOR IT TO CLOSE.</p>"
+        f"<p>{instruction.splitlines()[1]}</p>"
+        "</body></html>",
+        subtype="html",
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(sender, password)
         smtp.send_message(msg)
-
 
 def _in_scan_window(now):
     local = now.astimezone(IST)
@@ -232,10 +214,10 @@ def main():
     STOP = False
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    log("EURUSD_BINARY_CANDLESTICK_BOT_STARTED patterns=18 confirmation=next_completed_5m_candle prediction=following_5m_candle poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
+    log("EURUSD_BINARY_CANDLESTICK_BOT_STARTED patterns=18 mode=early_setup_alert manual_confirmation=next_completed_5m_candle poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
     state = _load_state()
-    last_candle = state.get("last_emailed_candle")
-    log(f"DEDUPE_STATE_LOADED last_emailed_candle={last_candle or 'none'}")
+    last_setup = state.get("last_early_setup_candle")
+    log(f"EARLY_SETUP_DEDUPE_LOADED last_setup={last_setup or 'none'}")
     while not STOP:
         now = datetime.now(timezone.utc)
         if not _in_scan_window(now):
@@ -249,39 +231,20 @@ def main():
         try:
             m5 = fetch_closed_candles("5m", 288)
             m15 = fetch_closed_candles("15m", 192)
-            outcome = _resolve_pending_outcome(m5, state)
-            if outcome:
-                log(f"PREVIOUS_SIGNAL_OUTCOME outcome={outcome} details={state.get('previous_outcome')}")
-                _save_state(state)
             scan_time = datetime.now(timezone.utc)
-            result = evaluate_strict(m5, m15, now=scan_time)
-            log(f"CANDLESTICK_LIVE action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('candle_time', 'none')}")
-            candle = result.get("candle_time")
-            if result.get("action") in {"BUY", "SELL"} and candle and candle != last_candle:
-                candle_dt = datetime.fromisoformat(candle.replace("Z", "+00:00"))
+            result = evaluate_early_setup(m5, m15, now=scan_time)
+            log(f"EARLY_SETUP_SCAN action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('pattern_candle_time', 'none')}")
+            candle = result.get("pattern_candle_time")
+            if result.get("action") in {"BUY", "SELL"} and candle and candle != last_setup:
                 alert_time = datetime.now(timezone.utc)
-                remaining = _remaining_signal_window(candle, alert_time)
                 result["alert_sent_time"] = alert_time.isoformat()
-                result["suggested_expiry_seconds"] = remaining
-                previous = state.get("previous_outcome")
-                result["previous_direction_check"] = (
-                    previous.get("direction_check") if isinstance(previous, dict) else None
-                )
                 _send(result)
-                state["last_emailed_candle"] = candle
-                state["pending_signal"] = {
-                    "action": result["action"], "pattern": result["pattern"],
-                    "candle_time": candle,
-                }
-                state.pop("recovery_after_loss", None)
-                state.pop("previous_outcome", None)
+                state["last_early_setup_candle"] = candle
                 _save_state(state)
-                last_candle = candle
-                signal_time = datetime.fromisoformat(result.get("signal_time", alert_time.isoformat()))
-                alert_delay = max(0, int((alert_time - signal_time).total_seconds()))
-                log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle} previous_direction_check={result.get('previous_direction_check') or 'none'} alert_delay_seconds={alert_delay} target_candle_seconds_left={remaining}")
+                last_setup = candle
+                log(f"EARLY_SETUP_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle}")
             else:
-                log(f"NO_SIGNAL reason={result.get('reason', 'already_alerted_for_candle')}")
+                log(f"NO_EARLY_SETUP reason={result.get('reason', 'already_alerted_for_setup_candle')}")
         except Exception as exc:
             log(f"SCAN_ERROR {type(exc).__name__}: {exc}; no signal sent")
         for _ in range(POLL_SECONDS):

@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 
-from binary_signal_bot.strict_strategy import evaluate_strict, _pattern, _detect_patterns, PATTERN_CATALOG
+from binary_signal_bot.strict_strategy import evaluate_strict, evaluate_early_setup, _pattern, _detect_patterns, PATTERN_CATALOG
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
@@ -129,24 +129,27 @@ class CandlestickBinaryTests(unittest.TestCase):
         monday_start = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
         self.assertEqual(_seconds_until_start(saturday), (monday_start - saturday).total_seconds())
 
-    def test_email_includes_pattern_and_next_candle_expiry(self):
+    def test_early_setup_detects_latest_completed_pattern_without_confirmation(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-1]["datetime"]
+        m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "BUY")
+        self.assertEqual(result["pattern"], "Hammer")
+        self.assertIn("manual", result["reason"].lower())
+
+    def test_early_setup_waits_for_latest_candle_to_close(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-1]["datetime"]
+        m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        result = evaluate_early_setup(m5, m15, now - timedelta(minutes=2))
+        self.assertEqual(result["action"], "WAIT")
+        self.assertIn("not fully closed", result["reason"])
+
+    def test_email_contains_simple_manual_up_confirmation_rule(self):
         signal_data = {
             "action": "BUY", "pattern": "Hammer",
-            "pattern_candle_time": "2026-11-30T10:20:00+00:00",
-            "candle_time": "2026-11-30T10:25:00+00:00",
-            "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
-            "alert_sent_time": "2026-11-30T10:29:35+00:00",
-            "quality_score": 82, "quality_grade": "A",
-            "quality_components": {"pattern_strength": 20, "confirmation_strength": 25},
-            "detected_patterns": ["Hammer", "Dragonfly Doji"],
-            "pattern_candle_details": {
-                "open": 1.08, "high": 1.09, "low": 1.07, "close": 1.085,
-                "body": 0.005, "upper_wick": 0.005, "lower_wick": 0.01, "range": 0.02,
-            },
-            "confirmation_candle_details": {
-                "open": 1.085, "high": 1.10, "low": 1.084, "close": 1.099,
-                "body": 0.014, "upper_wick": 0.001, "lower_wick": 0.001, "range": 0.016,
-            },
+            "alert_sent_time": "2026-12-01T08:00:23+00:00",
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -155,22 +158,31 @@ class CandlestickBinaryTests(unittest.TestCase):
         }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
             _send(signal_data)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
-        body = message.get_content()
-        self.assertEqual(message["Subject"], "Call Up")
-        self.assertIn("Primary pattern: Hammer", body)
-        self.assertIn("Signal quality: 82/100 (A)", body)
-        self.assertIn("Quality breakdown:", body)
-        self.assertIn("All detected patterns: Hammer, Dragonfly Doji", body)
-        self.assertIn("Pattern candle OHLC:", body)
-        self.assertIn("Confirmation candle OHLC:", body)
-        self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
-        self.assertIn("Suggested trade duration: 5 minutes from your entry", body)
-        self.assertIn("Alert sent time (IST): 2026-11-30 03:59:35 PM IST", body)
-        self.assertIn("Alert sent time (UTC): 2026-11-30 10:29:35 UTC", body)
-        self.assertIn("Time remaining in target next candle at alert: 4 min 25 sec (265 seconds)", body)
-        self.assertIn("duration starts when you enter", body)
-        self.assertIn("decide your entry/expiry", body)
-        self.assertNotIn("Only consider entry when at least 4 min 30 sec remain", body)
+        self.assertEqual(message["Subject"], "EUR/USD — EARLY SETUP CALL UP")
+        body = message.get_body(preferencelist=("plain",)).get_content()
+        self.assertIn("bigger GREEN body than the setup candle OR a longer LOWER wick", body)
+        self.assertIn("WAIT FOR IT TO CLOSE", body)
+        self.assertNotIn("small body", body.lower())
+        self.assertNotIn("long upper wick", body.lower())
+        self.assertNotIn("quality", body.lower())
+        self.assertNotIn("martingale", body.lower())
+
+    def test_email_contains_mirrored_manual_down_confirmation_rule(self):
+        signal_data = {
+            "action": "SELL", "pattern": "Shooting Star",
+            "alert_sent_time": "2026-12-01T08:00:23+00:00",
+        }
+        with patch.dict(os.environ, {
+            "GMAIL_SENDER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": "test-password",
+            "ALERT_TO": "recipient@example.com",
+        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
+            _send(signal_data)
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual(message["Subject"], "EUR/USD — EARLY SETUP CALL DOWN")
+        body = message.get_body(preferencelist=("plain",)).get_content()
+        self.assertIn("bigger RED body than the setup candle OR a longer UPPER wick", body)
+        self.assertIn("WAIT FOR IT TO CLOSE", body)
 
     def test_pending_call_is_direction_mismatch_not_a_claimed_binary_loss(self):
         m5, _, _ = hammer_setup()
@@ -200,47 +212,6 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(state["previous_outcome"]["direction_check"], "DIRECTION_MATCH")
         self.assertNotIn("recovery_after_loss", state)
 
-    def test_email_labels_previous_direction_check_without_claiming_recovery(self):
-        signal_data = {
-            "action": "BUY", "pattern": "Hammer",
-            "pattern_candle_time": "2026-11-30T10:20:00+00:00",
-            "candle_time": "2026-11-30T10:25:00+00:00",
-            "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
-            "previous_direction_check": "DIRECTION_MISMATCH",
-            "quality_score": 70, "quality_grade": "B",
-        }
-        with patch.dict(os.environ, {
-            "GMAIL_SENDER": "sender@example.com",
-            "GMAIL_APP_PASSWORD": "test-password",
-            "ALERT_TO": "recipient@example.com",
-        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
-            _send(signal_data)
-        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
-        body = message.get_content()
-        self.assertIn("Previous candle direction check: DIRECTION_MISMATCH", body)
-        self.assertIn("NOT a confirmed binary-options result", body)
-        self.assertNotIn("SECOND-CHANCE SETUP", body)
-        self.assertIn("B grade — lowest available stake only", body)
-        self.assertIn("Do not double", body)
-        self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
-
-    def test_email_down_subject(self):
-        signal_data = {
-            "action": "SELL", "pattern": "Shooting Star",
-            "pattern_candle_time": "2026-11-30T10:20:00+00:00",
-            "candle_time": "2026-11-30T10:25:00+00:00",
-            "context_15m": "BULLISH", "suggested_expiry_seconds": 205,
-        }
-        with patch.dict(os.environ, {
-            "GMAIL_SENDER": "sender@example.com",
-            "GMAIL_APP_PASSWORD": "test-password",
-            "ALERT_TO": "recipient@example.com",
-        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
-            _send(signal_data)
-        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
-        self.assertEqual(message["Subject"], "Call Down")
-        self.assertIn("Primary pattern: Shooting Star", message.get_content())
-        self.assertIn("Quality grade unavailable — do not trade", message.get_content())
 
 
 if __name__ == "__main__":
