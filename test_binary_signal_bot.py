@@ -71,7 +71,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         m5[-1] = candle(m5[-1]["datetime"], 1.0840, 1.0850, 1.0838, 1.0848)
         result = evaluate_strict(m5, m15, now)
         self.assertEqual(result["action"], "WAIT")
-        self.assertIn("waiting", result["reason"].lower())
+        self.assertIn("confirmation candle did not close", result["reason"].lower())
 
     def test_doji_is_not_a_directional_signal(self):
         m5, m15, now = hammer_setup()
@@ -149,7 +149,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
         self.assertEqual(message["Subject"], "Call Up")
-        self.assertIn("Pattern: Hammer", body)
+        self.assertIn("Primary pattern: Hammer", body)
         self.assertIn("Signal quality: 82/100 (A)", body)
         self.assertIn("Quality breakdown:", body)
         self.assertIn("All detected patterns: Hammer, Dragonfly Doji", body)
@@ -192,6 +192,7 @@ class CandlestickBinaryTests(unittest.TestCase):
             "candle_time": "2026-11-30T10:25:00+00:00",
             "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
             "recovery_after_loss": True,
+            "quality_score": 70, "quality_grade": "B",
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -202,7 +203,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
         self.assertIn("SECOND-CHANCE SETUP", body)
-        self.assertIn("normal stake only", body)
+        self.assertIn("B grade — lowest available stake only", body)
         self.assertIn("do not double", body)
         self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
 
