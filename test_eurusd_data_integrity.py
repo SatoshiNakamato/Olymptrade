@@ -32,6 +32,17 @@ class EurUsdCandleContinuityTests(unittest.TestCase):
         rows = [{"datetime": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}]
         _validate_freshness(rows, 5, now=now, interval="5m")
 
+    def test_accepts_latest_completed_fifteen_minute_context_for_full_interval(self):
+        now = datetime(2026, 12, 1, 12, 31, 30, tzinfo=timezone.utc)
+        rows = [{"datetime": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}]
+        _validate_freshness(rows, 15, now=now, interval="15m")
+
+    def test_rejects_fifteen_minute_context_older_than_interval_and_grace(self):
+        now = datetime(2026, 12, 1, 12, 31, 31, tzinfo=timezone.utc)
+        rows = [{"datetime": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}]
+        with self.assertRaises(MarketDataError):
+            _validate_freshness(rows, 15, now=now, interval="15m")
+
     def test_rejects_future_dated_completed_candle(self):
         now = datetime(2026, 12, 1, 12, 4, 29, tzinfo=timezone.utc)
         rows = [{"datetime": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}]
