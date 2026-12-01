@@ -1,5 +1,6 @@
 """Standard-library EUR/USD OHLC reader; rejects incomplete, stale and gapped candles."""
 from datetime import datetime, timezone, timedelta
+import math
 from zoneinfo import ZoneInfo
 import json
 from urllib.parse import urlencode
@@ -26,6 +27,16 @@ def _parse_time(value):
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def _valid_ohlc(row):
+    """Return whether all OHLC values are finite, positive and internally consistent."""
+    values = [row[key] for key in ("open", "high", "low", "close")]
+    if not all(math.isfinite(value) and value > 0 for value in values):
+        return False
+    return row["high"] >= max(row["open"], row["close"], row["low"]) and row["low"] <= min(
+        row["open"], row["close"], row["high"]
+    )
 
 
 def _fx_market_is_open(stamp):
@@ -80,11 +91,7 @@ def fetch_closed_candles(interval: str, limit: int):
             row = {"datetime": _parse_time(bar.get("openTime"))}
             for key in ("open", "high", "low", "close"):
                 row[key] = float(bar[key])
-            if min(row[k] for k in ("open", "high", "low", "close")) <= 0:
-                continue
-            if row["high"] < max(row["open"], row["close"], row["low"]):
-                continue
-            if row["low"] > min(row["open"], row["close"], row["high"]):
+            if not _valid_ohlc(row):
                 continue
             if row["datetime"] not in seen:
                 rows.append(row)
