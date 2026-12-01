@@ -142,8 +142,8 @@ def _send(signal_data):
     msg.set_content(
         f"EUR/USD — CALL {action}\n\n"
         f"Pattern: {signal_data['pattern']}\n"
-        f"Signal quality: {signal_data['quality_score']}/100 ({signal_data['quality_grade']})\\n"
-        f"Quality breakdown: {signal_data['quality_components']}\\n"
+        f"Signal quality: {signal_data['quality_score']}/100 ({signal_data['quality_grade']})\n"
+        f"Quality breakdown: {signal_data['quality_components']}\n"
         f"Pattern candle: {signal_data['pattern_candle_time']}\n"
         f"Confirmation candle closed (IST): {candle_clock}\n"
         f"15m context: {signal_data['context_15m']}\n"
