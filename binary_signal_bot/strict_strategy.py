@@ -253,6 +253,52 @@ def _candle_details(row):
     }
 
 
+
+def evaluate_early_setup(m5, m15, now=None):
+    """Detect a directional setup on the latest completed 5m candle.
+
+    The next 5m candle is left for the user to inspect manually; this function
+    does not wait for or score a confirmation candle.
+    """
+    if len(m5) < 20 or len(m15) < 4:
+        return {"action": "WAIT", "reason": "Early setup: insufficient completed candle history"}
+    m5 = sorted(m5, key=lambda row: row["datetime"])
+    m15 = sorted(m15, key=lambda row: row["datetime"])
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    if (m5[-1]["datetime"] + timedelta(minutes=5) > current
+            or m15[-1]["datetime"] + timedelta(minutes=15) > current):
+        return {"action": "WAIT", "reason": "Early setup: latest candle is not fully closed"}
+
+    # _detect_patterns reserves rows[-1] as a future confirmation candle.
+    # Duplicate the last completed row as a harmless placeholder so rows[-2]
+    # is the newly completed setup candle, with all real history retained.
+    detections = _detect_patterns(m5 + [m5[-1]])
+    directional = [(name, direction) for name, direction in detections
+                   if direction != NEUTRAL]
+    if not directional:
+        return {"action": "WAIT", "reason": "No directional setup pattern on latest completed candle"}
+    directions = {direction for _, direction in directional}
+    if len(directions) != 1:
+        return {"action": "WAIT", "reason": "Conflicting bullish and bearish setup patterns"}
+    direction = next(iter(directions))
+    name = directional[0][0]
+    setup = m5[-1]
+    context = _context(m15)
+    return {
+        "action": direction,
+        "symbol": "EUR/USD",
+        "pattern": name,
+        "detected_patterns": [pattern for pattern, _ in detections],
+        "pattern_candle_time": setup["datetime"].isoformat(),
+        "setup_candle_details": _candle_details(setup),
+        "context_15m": context,
+        "signal_time": current.isoformat(),
+        "reason": f"Early {name} setup detected; inspect the next completed 5m candle manually",
+    }
+
+
 def evaluate_strict(m5, m15, now=None):
     """Evaluate all patterns on a completed setup candle plus confirmation."""
     if len(m5) < 20 or len(m15) < 4:
