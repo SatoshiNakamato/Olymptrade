@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
 
 from binary_signal_bot.strict_strategy import evaluate_strict, evaluate_early_setup, evaluate_recovery_confirmation, _pattern, _detect_patterns, PATTERN_CATALOG
+from binary_signal_bot import worker as binary_worker
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
@@ -221,6 +222,28 @@ class CandlestickBinaryTests(unittest.TestCase):
         body = message.get_body(preferencelist=("plain",)).get_content()
         self.assertIn("bigger RED body than the setup candle OR a longer UPPER wick", body)
         self.assertIn("WAIT FOR IT TO CLOSE", body)
+
+    def test_worker_imports_recovery_evaluator(self):
+        self.assertIs(binary_worker.evaluate_recovery_confirmation, evaluate_recovery_confirmation)
+
+    def test_martingale_email_uses_real_line_breaks(self):
+        signal_data = {
+            "action": "BUY", "recovery_confirmation": True,
+            "reason": "Red candle with lower-wick rejection",
+            "alert_sent_time": "2026-12-01T08:00:23+00:00",
+        }
+        with patch.dict(os.environ, {
+            "GMAIL_SENDER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": "test-password",
+            "ALERT_TO": "recipient@example.com",
+        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
+            _send(signal_data)
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual(message["Subject"], "EUR/USD — MARTINGALE UP")
+        body = message.get_content()
+        self.assertIn("DETECTED AT:", body)
+        self.assertIn("\\n\\nPOSSIBLE UP RECOVERY CONFIRMATION", body)
+        self.assertNotIn(r"\\n", body)
 
     def test_up_recovery_requires_red_rejection_wick_and_bullish_15m(self):
         m5, m15, now = hammer_setup()
