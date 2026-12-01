@@ -151,9 +151,9 @@ def _send(signal_data):
     detected = signal_data.get("detected_patterns") or [signal_data["pattern"]]
     previous_check = signal_data.get("previous_direction_check")
     recovery_note = (
-        f"Previous candle direction check: {previous_check}. This is NOT a confirmed binary-options result.\\n"
+        f"Previous candle direction check: {previous_check}. This is NOT a confirmed binary-options result.\n"
         if previous_check else
-        "Previous candle direction check: unavailable. No broker-confirmed result is recorded.\\n"
+        "Previous candle direction check: unavailable. No broker-confirmed result is recorded.\n"
     )
     grade = signal_data.get("quality_grade")
     stake_note = (
