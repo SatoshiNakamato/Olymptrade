@@ -150,6 +150,25 @@ def _send(signal_data):
     recipient = os.environ.get("ALERT_TO")
     if not sender or not password or not recipient:
         raise RuntimeError("Missing GMAIL_SENDER, GMAIL_APP_PASSWORD or ALERT_TO environment variable")
+    if signal_data.get("recovery_confirmation"):
+        direction = "UP" if signal_data["action"] == "BUY" else "DOWN"
+        detected_at = datetime.fromisoformat(signal_data.get("alert_sent_time", datetime.now(timezone.utc).isoformat()))
+        if detected_at.tzinfo is None:
+            detected_at = detected_at.replace(tzinfo=timezone.utc)
+        detected_label = detected_at.astimezone(IST).strftime("%I:%M:%S %p").lstrip("0")
+        msg = EmailMessage()
+        msg["Subject"] = f"EUR/USD — POSSIBLE {direction} RECOVERY CONFIRMATION"
+        msg["From"], msg["To"] = sender, recipient
+        msg.set_content(
+            f"DETECTED AT: {detected_label} IST\\n\\n"
+            f"POSSIBLE {direction} RECOVERY CONFIRMATION\\n\\n"
+            f"{signal_data.get('reason', '')}\\n\\n"
+            "Alert only. Not a certain outcome. Decide yourself whether to act."
+        )
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
+            smtp.login(sender, password)
+            smtp.send_message(msg)
+        return
     raw_action = signal_data["action"]
     action = "UP" if raw_action == "BUY" else "DOWN" if raw_action == "SELL" else "MIXED"
     detected_at = datetime.fromisoformat(
@@ -246,7 +265,7 @@ def main():
     STOP = False
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    log("EURUSD_BINARY_CANDLESTICK_BOT_STARTED patterns=18 mode=early_setup_alert manual_confirmation=next_completed_5m_candle poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
+    log("EURUSD_BINARY_CANDLESTICK_BOT_STARTED patterns=18 mode=early_setup_plus_opposite_color_recovery_confirmation poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
     state = _load_state()
     last_setup = _setup_slot_key(state.get("last_early_setup_slot") or state.get("last_early_setup_candle"))
     log(f"EARLY_SETUP_DEDUPE_LOADED last_setup={last_setup or 'none'}")
@@ -264,6 +283,26 @@ def main():
             m5 = fetch_closed_candles("5m", 288)
             m15 = fetch_closed_candles("15m", 192)
             scan_time = datetime.now(timezone.utc)
+            pending = state.get("pending_recovery_setup")
+            if isinstance(pending, dict):
+                try:
+                    setup_time = datetime.fromisoformat(pending["candle_time"])
+                    confirmation = next((row for row in m5 if row["datetime"] == setup_time + timedelta(minutes=5)), None)
+                    if confirmation is not None:
+                        recovery = evaluate_recovery_confirmation(
+                            pending["direction"], pending["setup_candle"], confirmation, m15, now=scan_time
+                        )
+                        log(f"RECOVERY_CHECK action={recovery.get('action')} reason={recovery.get('reason')}")
+                        if recovery.get("recovery_confirmation"):
+                            recovery["alert_sent_time"] = scan_time.isoformat()
+                            _send(recovery)
+                            log(f"RECOVERY_CONFIRMATION_EMAIL_SENT direction={recovery['action']}")
+                        state.pop("pending_recovery_setup", None)
+                        _save_state(state)
+                except (KeyError, TypeError, ValueError) as exc:
+                    log(f"RECOVERY_STATE_WARNING {type(exc).__name__}: {exc}")
+                    state.pop("pending_recovery_setup", None)
+                    _save_state(state)
             result = evaluate_early_setup(m5, m15, now=scan_time)
             log(f"EARLY_SETUP_SCAN action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('pattern_candle_time', 'none')}")
             candle = result.get("pattern_candle_time")
@@ -274,6 +313,12 @@ def main():
                 _send(result)
                 state["last_early_setup_candle"] = candle
                 state["last_early_setup_slot"] = setup_slot
+                if result["action"] in {"BUY", "SELL"}:
+                    state["pending_recovery_setup"] = {
+                        "direction": result["action"],
+                        "candle_time": candle,
+                        "setup_candle": result["setup_candle_details"],
+                    }
                 _save_state(state)
                 last_setup = setup_slot
                 log(f"EARLY_SETUP_EMAIL_SENT direction={result['action']} pattern={result['pattern']} candle={candle} slot={setup_slot}")
