@@ -166,15 +166,15 @@ def _send(signal_data):
     quality = signal_data.get("quality_score", "N/A")
     grade = signal_data.get("quality_grade") or "N/A"
     plain_body = (
-        f"DETECTED AT: {detected_at} IST\\n"
-        f"\\n"
-        f"EUR/USD — CALL {action}\\n"
-        f"\\n"
-        f"Pattern: {pattern}\\n"
-        f"\\n"
-        f"Signal quality: {quality}/100 ({grade})\\n"
-        f"\\n"
-        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\\n"
+        f"DETECTED AT: {detected_at} IST\n"
+        f"\n"
+        f"EUR/USD — CALL {action}\n"
+        f"\n"
+        f"Pattern: {pattern}\n"
+        f"\n"
+        f"Signal quality: {quality}/100 ({grade})\n"
+        f"\n"
+        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\n"
     )
     msg.set_content(plain_body)
     msg.add_alternative(
