@@ -9,6 +9,7 @@ from binary_signal_bot.strict_strategy import evaluate_strict, _pattern, _detect
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
+    _remaining_signal_window, MIN_ENTRY_SECONDS_LEFT,
 )
 
 
@@ -89,6 +90,13 @@ class CandlestickBinaryTests(unittest.TestCase):
     def test_insufficient_history_fails_closed(self):
         self.assertEqual(evaluate_strict([], [])["action"], "WAIT")
 
+    def test_signal_window_countdown_and_late_entry_floor(self):
+        candle_open = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
+        self.assertEqual(_remaining_signal_window(candle_open.isoformat(), candle_open), 600)
+        self.assertEqual(_remaining_signal_window(candle_open.isoformat(), candle_open + timedelta(minutes=5, seconds=30)), 270)
+        self.assertEqual(_remaining_signal_window(candle_open.isoformat(), candle_open + timedelta(minutes=10)), 0)
+        self.assertEqual(MIN_ENTRY_SECONDS_LEFT, 270)
+
     def test_last_emailed_candle_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "state.json")
@@ -156,8 +164,9 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertIn("Pattern candle OHLC:", body)
         self.assertIn("Confirmation candle OHLC:", body)
         self.assertIn("Martingale assessment: NOT RECOMMENDED", body)
-        self.assertIn("Suggested next-candle expiry: 5 minutes", body)
-        self.assertIn("4 min 25 sec", body)
+        self.assertIn("Suggested trade duration: 5 minutes from your entry", body)
+        self.assertIn("Time remaining in target next candle: 4 min 25 sec", body)
+        self.assertIn("duration starts when you enter", body)
 
     def test_pending_call_is_direction_mismatch_not_a_claimed_binary_loss(self):
         m5, _, _ = hammer_setup()
@@ -227,6 +236,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         self.assertEqual(message["Subject"], "Call Down")
         self.assertIn("Primary pattern: Shooting Star", message.get_content())
+        self.assertIn("Quality grade unavailable — do not trade", message.get_content())
 
 
 if __name__ == "__main__":

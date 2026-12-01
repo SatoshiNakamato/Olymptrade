@@ -9,3 +9,4 @@ __pycache__/
 .usd_calendar_cache.json
 .voroa_agents/
 *.lock
+.eurusd_binary_state.json
