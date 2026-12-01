@@ -1,7 +1,8 @@
 import unittest
 from datetime import datetime, timezone
 
-from binary_signal_bot.data import (MarketDataError, _validate_freshness,\n                                    _validate_recent_continuity, _valid_ohlc)
+from binary_signal_bot.data import (MarketDataError, _validate_freshness,
+                                    _validate_recent_continuity, _valid_ohlc)
 
 
 class EurUsdCandleContinuityTests(unittest.TestCase):
