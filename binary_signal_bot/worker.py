@@ -162,35 +162,35 @@ def _send(signal_data):
     if action == "UP":
         subject = "EUR/USD — EARLY SETUP CALL UP"
         instruction = (
-            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\\n"
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\n"
             "CALL UP check: bigger GREEN body than the setup candle OR a longer LOWER wick."
         )
         decision = ""
     elif action == "DOWN":
         subject = "EUR/USD — EARLY SETUP CALL DOWN"
         instruction = (
-            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\\n"
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\n"
             "CALL DOWN check: bigger RED body than the setup candle OR a longer UPPER wick."
         )
         decision = ""
     else:
         subject = "EUR/USD — MIXED SETUP — WAIT"
         instruction = (
-            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\\n"
-            "CALL UP check: bigger GREEN body than the setup candle OR a longer LOWER wick.\\n"
+            "NEXT CANDLE: WAIT FOR IT TO CLOSE.\n"
+            "CALL UP check: bigger GREEN body than the setup candle OR a longer LOWER wick.\n"
             "CALL DOWN check: bigger RED body than the setup candle OR a longer UPPER wick."
         )
         decision = (
-            "\\nDECISION: Choose UP only if its check qualifies and DOWN does not. "
+            "\nDECISION: Choose UP only if its check qualifies and DOWN does not. "
             "Choose DOWN only if its check qualifies and UP does not. "
             "If both or neither qualify, NO CALL."
         )
     label = "MIXED SETUP: WAIT" if action == "MIXED" else f"EARLY SETUP: CALL {action}"
     plain_body = (
-        f"DETECTED AT: {detected_label} IST\\n\\n"
-        f"EUR/USD — {label}\\n\\n"
-        f"Patterns: {pattern}\\n\\n"
-        f"{instruction}{decision}\\n"
+        f"DETECTED AT: {detected_label} IST\n\n"
+        f"EUR/USD — {label}\n\n"
+        f"Patterns: {pattern}\n\n"
+        f"{instruction}{decision}\n"
     )
     msg = EmailMessage()
     msg["Subject"] = subject
@@ -267,7 +267,8 @@ def main():
             result = evaluate_early_setup(m5, m15, now=scan_time)
             log(f"EARLY_SETUP_SCAN action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('pattern_candle_time', 'none')}")
             candle = result.get("pattern_candle_time")
-            setup_slot = _setup_slot_key(candle)\n            if result.get("action") in {"BUY", "SELL", "MIXED"} and setup_slot and setup_slot != last_setup:
+            setup_slot = _setup_slot_key(candle)
+            if result.get("action") in {"BUY", "SELL", "MIXED"} and setup_slot and setup_slot != last_setup:
                 alert_time = datetime.now(timezone.utc)
                 result["alert_sent_time"] = alert_time.isoformat()
                 _send(result)
