@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from binary_signal_bot.data import MarketDataError, _validate_recent_continuity, _valid_ohlc
+from binary_signal_bot.data import (MarketDataError, _validate_freshness,\n                                    _validate_recent_continuity, _valid_ohlc)
 
 
 class EurUsdCandleContinuityTests(unittest.TestCase):
@@ -19,6 +19,23 @@ class EurUsdCandleContinuityTests(unittest.TestCase):
 
     def test_accepts_valid_ohlc(self):
         self.assertTrue(_valid_ohlc({"open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15}))
+
+    def test_rejects_stale_five_minute_candle_after_90_second_grace(self):
+        now = datetime(2026, 12, 1, 12, 6, 31, tzinfo=timezone.utc)
+        rows = [{"datetime": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}]
+        with self.assertRaises(MarketDataError):
+            _validate_freshness(rows, 5, now=now, interval="5m")
+
+    def test_accepts_five_minute_candle_within_90_second_grace(self):
+        now = datetime(2026, 12, 1, 12, 6, 30, tzinfo=timezone.utc)
+        rows = [{"datetime": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}]
+        _validate_freshness(rows, 5, now=now, interval="5m")
+
+    def test_rejects_future_dated_completed_candle(self):
+        now = datetime(2026, 12, 1, 12, 4, 29, tzinfo=timezone.utc)
+        rows = [{"datetime": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}]
+        with self.assertRaises(MarketDataError):
+            _validate_freshness(rows, 5, now=now, interval="5m")
 
     def test_rejects_missing_weekday_candle(self):
         rows = [
