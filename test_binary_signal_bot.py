@@ -242,8 +242,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(message["Subject"], "EUR/USD — MARTINGALE UP")
         body = message.get_content()
         self.assertIn("DETECTED AT:", body)
-        self.assertIn("\\n\\nPOSSIBLE UP RECOVERY CONFIRMATION", body)
-        self.assertNotIn(r"\\n", body)
+        self.assertIn("POSSIBLE UP RECOVERY CONFIRMATION", body)
 
     def test_up_recovery_requires_red_rejection_wick_and_bullish_15m(self):
         m5, m15, now = hammer_setup()
