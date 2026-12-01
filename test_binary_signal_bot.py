@@ -139,7 +139,8 @@ class CandlestickBinaryTests(unittest.TestCase):
             row["close"] = 1.0 + i * 0.01
         result = evaluate_early_setup(m5, m15, now)
         self.assertEqual(result["action"], "BUY")
-        self.assertEqual(result["pattern"], "Hammer")
+        self.assertIn("Hammer", result["pattern"].split(" + "))
+        self.assertIn("Hammer", result["detected_patterns"])
         self.assertEqual(result["context_15m"], "BULLISH")
         self.assertIn("manual", result["reason"].lower())
 
