@@ -347,6 +347,12 @@ def main():
                 alert_time = datetime.now(timezone.utc)
                 cooldown = _alert_cooldown_remaining(state, alert_time)
                 if cooldown:
+                    # Consume this setup candle while cooling down; do not send
+                    # a stale signal after the cooldown expires.
+                    state["last_early_setup_candle"] = candle
+                    state["last_early_setup_slot"] = setup_slot
+                    _save_state(state)
+                    last_setup = setup_slot
                     log(f"EARLY_SETUP_SUPPRESSED reason=alert_cooldown remaining_seconds={cooldown} candidate={result['action']}")
                 else:
                     result["alert_sent_time"] = alert_time.isoformat()
