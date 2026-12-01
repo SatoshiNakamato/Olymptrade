@@ -1,151 +1,83 @@
-import unittest
 import json
 import os
 import tempfile
+import unittest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import patch
-from binary_signal_bot.strategy import evaluate, _ema, _rsi
-from binary_signal_bot.strict_strategy import evaluate_strict, _atr, _within_entry_distance
-from binary_signal_bot.worker import _in_scan_window, _seconds_until_start, _market_is_open, _load_last_candle, _save_last_candle, _send
 
-class BinarySignalBotTests(unittest.TestCase):
-    def test_last_emailed_candle_survives_worker_restart(self):
+from binary_signal_bot.strict_strategy import evaluate_strict, _pattern
+from binary_signal_bot.worker import (
+    _in_scan_window, _seconds_until_start, _market_is_open,
+    _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
+)
+
+
+def candle(stamp, open_, high, low, close):
+    return {"datetime": stamp, "open": open_, "high": high, "low": low, "close": close}
+
+
+def hammer_setup():
+    base = datetime(2026, 11, 30, 0, 0, tzinfo=timezone.utc)
+    rows = []
+    # Clear preceding downtrend.
+    for i in range(18):
+        close = 1.1000 - i * 0.001
+        rows.append(candle(base + timedelta(minutes=5*i), close + 0.0003,
+                           close + 0.0005, close - 0.0005, close))
+    # Hammer pattern candle.
+    rows.append(candle(base + timedelta(minutes=90), 1.0833, 1.0848, 1.0770, 1.0839))
+    # Separate bullish confirmation closes above the hammer high.
+    rows.append(candle(base + timedelta(minutes=95), 1.0840, 1.0870, 1.0838, 1.0868))
+    m15 = []
+    for i in range(4):
+        close = 1.10 - i * 0.002
+        m15.append(candle(base + timedelta(minutes=15*i), close, close + 0.001,
+                          close - 0.001, close))
+    now = base + timedelta(minutes=101)
+    return rows, m15, now
+
+
+class CandlestickBinaryTests(unittest.TestCase):
+    def test_hammer_plus_separate_confirmation_generates_call(self):
+        m5, m15, now = hammer_setup()
+        result = evaluate_strict(m5, m15, now)
+        self.assertEqual(result["action"], "BUY")
+        self.assertEqual(result["pattern"], "Hammer")
+        self.assertEqual(result["expiry_minutes"], 5)
+        self.assertIn("confirmation", result["reason"].lower())
+
+    def test_hammer_without_breakout_confirmation_waits(self):
+        m5, m15, now = hammer_setup()
+        m5[-1] = candle(m5[-1]["datetime"], 1.0840, 1.0850, 1.0838, 1.0848)
+        result = evaluate_strict(m5, m15, now)
+        self.assertEqual(result["action"], "WAIT")
+        self.assertIn("waiting", result["reason"].lower())
+
+    def test_doji_is_not_a_directional_signal(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-2]["datetime"]
+        m5[-2] = candle(stamp, 1.0800, 1.0850, 1.0750, 1.0801)
+        result = evaluate_strict(m5, m15, now)
+        self.assertEqual(result["action"], "WAIT")
+
+    def test_latest_incomplete_confirmation_candle_is_rejected(self):
+        m5, m15, now = hammer_setup()
+        result = evaluate_strict(m5, m15, now - timedelta(minutes=1))
+        self.assertEqual(result["action"], "WAIT")
+        self.assertIn("not fully closed", result["reason"])
+
+    def test_insufficient_history_fails_closed(self):
+        self.assertEqual(evaluate_strict([], [])["action"], "WAIT")
+
+    def test_last_emailed_candle_survives_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "state.json")
             self.assertIsNone(_load_last_candle(path))
             _save_last_candle("2026-11-30T06:00:00+00:00", path)
             with open(path, encoding="utf-8") as handle:
-                self.assertEqual(json.load(handle)["last_emailed_candle"], "2026-11-30T06:00:00+00:00")
+                self.assertEqual(json.load(handle)["last_emailed_candle"],
+                                 "2026-11-30T06:00:00+00:00")
             self.assertEqual(_load_last_candle(path), "2026-11-30T06:00:00+00:00")
-
-    def test_insufficient_history_fails_closed(self):
-        self.assertEqual(evaluate([], [])["action"], "WAIT")
-        self.assertEqual(evaluate_strict([], [])["action"], "WAIT")
-
-    def test_atr_is_positive_for_valid_ohlc(self):
-        rows = [{"open": 1.0 + i * 0.001, "high": 1.01 + i * 0.001, "low": 0.99 + i * 0.001, "close": 1.005 + i * 0.001} for i in range(20)]
-        self.assertGreater(_atr(rows)[-1], 0)
-
-    def test_entry_distance_accepts_close_within_limit_on_either_side(self):
-        self.assertTrue(_within_entry_distance(1.1000, 1.1000, 0.0010))
-        self.assertTrue(_within_entry_distance(1.1002, 1.1000, 0.0010))
-        self.assertTrue(_within_entry_distance(1.0998, 1.1000, 0.0010))
-
-    def test_entry_distance_rejects_too_far_above_or_below_ema20(self):
-        self.assertFalse(_within_entry_distance(1.1004, 1.1000, 0.0010))
-        self.assertFalse(_within_entry_distance(1.0996, 1.1000, 0.0010))
-
-    def test_entry_distance_accepts_exact_threshold(self):
-        self.assertTrue(_within_entry_distance(0.35, 0.0, 1.0))
-        self.assertTrue(_within_entry_distance(-0.35, 0.0, 1.0))
-
-    def test_entry_distance_rejects_invalid_atr(self):
-        self.assertFalse(_within_entry_distance(1.1000, 1.1000, 0))
-        self.assertFalse(_within_entry_distance(1.1000, 1.1000, -0.001))
-
-    def _run_strict_with_mocked_indicators(self, direction, entry_close, candle_color=None):
-        base = datetime(2026, 11, 30, tzinfo=timezone.utc)
-
-        m5 = [
-            {
-                "datetime": base + timedelta(minutes=5 * i),
-                "open": 1.0, "high": 2.0, "low": 0.0, "close": 1.0
-            }
-            for i in range(80)
-        ]
-        m15 = [
-            {
-                "datetime": base + timedelta(minutes=15 * i),
-                "open": 1.0, "high": 2.0, "low": 0.0,
-                "close": 3.0 if direction == "BUY" else 0.0
-            }
-            for i in range(80)
-        ]
-
-        if direction == "BUY":
-            m5[-1].update({
-                "open": entry_close - 0.15,
-                "high": entry_close + 0.01,
-                "low": 2.0,
-                "close": entry_close
-            })
-            e20_15 = [1.5] * 80
-            e20_15[-1] = 2.0
-            e50_15 = [1.0] * 80
-            e20_5 = [1.5] * 80
-            e20_5[-1] = 2.0
-            e50_5 = [1.0] * 80
-            rsi = [59.0] * 79 + [60.0]
-        else:
-            m5[-1].update({
-                "open": entry_close + 0.15,
-                "high": 1.0,
-                "low": entry_close - 0.01,
-                "close": entry_close
-            })
-            e20_15 = [1.5] * 80
-            e20_15[-1] = 1.0
-            e50_15 = [2.0] * 80
-            e20_5 = [1.5] * 80
-            e20_5[-1] = 1.0
-            e50_5 = [2.0] * 80
-            rsi = [41.0] * 79 + [40.0]
-
-        # Candle colour is informational only. Keep OHLC valid and allow either body colour.
-        m5[-1].update({
-            "high": entry_close + 0.01,
-            "low": entry_close - 0.01,
-            "close": entry_close,
-            "open": entry_close - 0.005 if candle_color == "GREEN" else entry_close + 0.005,
-        })
-
-        now = base + timedelta(days=2)
-        with (
-            patch("binary_signal_bot.strict_strategy._ema",
-                  side_effect=[e20_15, e50_15, e20_5, e50_5]),
-            patch("binary_signal_bot.strict_strategy._rsi", return_value=rsi),
-            patch("binary_signal_bot.strict_strategy._atr",
-                  side_effect=[[1.0] * 80, [1.0] * 80])
-        ):
-            return evaluate_strict(m5, m15, now=now)
-
-    def test_strict_evaluator_rejects_overextended_buy(self):
-        result = self._run_strict_with_mocked_indicators("BUY", 2.5)
-        self.assertEqual(result["action"], "WAIT")
-        self.assertIn("entry is too extended", result["reason"])
-
-    def test_strict_evaluator_rejects_overextended_sell(self):
-        result = self._run_strict_with_mocked_indicators("SELL", 0.5)
-        self.assertEqual(result["action"], "WAIT")
-        self.assertIn("entry is too extended", result["reason"])
-
-    def test_strict_evaluator_accepts_buy_within_entry_distance(self):
-        result = self._run_strict_with_mocked_indicators("BUY", 2.2)
-        self.assertEqual(result["action"], "BUY")
-
-    def test_strict_evaluator_accepts_sell_within_entry_distance(self):
-        result = self._run_strict_with_mocked_indicators("SELL", 0.8)
-        self.assertEqual(result["action"], "SELL")
-
-    def test_buy_signal_allows_both_previous_candle_colours(self):
-        for color in ("GREEN", "RED"):
-            with self.subTest(previous_candle=color):
-                result = self._run_strict_with_mocked_indicators("BUY", 2.2, candle_color=color)
-                self.assertEqual(result["action"], "BUY")
-                self.assertEqual(result["candle_color"], color)
-
-    def test_sell_signal_allows_both_previous_candle_colours(self):
-        for color in ("GREEN", "RED"):
-            with self.subTest(previous_candle=color):
-                result = self._run_strict_with_mocked_indicators("SELL", 0.8, candle_color=color)
-                self.assertEqual(result["action"], "SELL")
-                self.assertEqual(result["candle_color"], color)
-
-    def test_ema_and_rsi_are_standard_library_only(self):
-        values = [float(i) for i in range(1, 80)]
-        self.assertEqual(len(_ema(values, 20)), len(values))
-        self.assertEqual(len(_rsi(values)), len(values))
-        self.assertGreater(_rsi(values)[-1], 50)
 
     def test_scan_starts_at_1130_ist_on_weekdays(self):
         before = datetime(2026, 11, 30, 5, 59, tzinfo=timezone.utc)
@@ -153,37 +85,29 @@ class BinarySignalBotTests(unittest.TestCase):
         self.assertFalse(_in_scan_window(before))
         self.assertTrue(_in_scan_window(after))
 
-    def test_friday_fx_session_continues_into_saturday_ist_until_ny_close(self):
-        # Nov 27 2026, 16:50 New York = Nov 28 2026, 03:20 IST.
+    def test_friday_session_continues_into_saturday_ist_until_new_york_close(self):
         open_session = datetime(2026, 11, 27, 21, 50, tzinfo=timezone.utc)
-        # Nov 27 2026, 17:00 New York = Nov 28 2026, 03:30 IST.
         closed_session = datetime(2026, 11, 27, 22, 0, tzinfo=timezone.utc)
         self.assertTrue(_market_is_open(open_session))
         self.assertFalse(_market_is_open(closed_session))
         self.assertTrue(_in_scan_window(open_session))
         self.assertFalse(_in_scan_window(closed_session))
 
-    def test_sunday_before_open_is_closed_and_monday_session_is_open(self):
-        sunday_before_open = datetime(2026, 11, 29, 21, 0, tzinfo=timezone.utc)
-        sunday_open = datetime(2026, 11, 29, 22, 5, tzinfo=timezone.utc)
-        self.assertFalse(_market_is_open(sunday_before_open))
-        self.assertTrue(_market_is_open(sunday_open))
+    def test_sunday_before_open_and_monday_session(self):
+        self.assertFalse(_market_is_open(datetime(2026, 11, 29, 21, 0, tzinfo=timezone.utc)))
+        self.assertTrue(_market_is_open(datetime(2026, 11, 29, 22, 5, tzinfo=timezone.utc)))
 
     def test_weekend_waits_until_monday_1130_ist(self):
         saturday = datetime(2026, 11, 28, 7, 0, tzinfo=timezone.utc)
-        seconds = _seconds_until_start(saturday)
         monday_start = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
-        self.assertEqual(seconds, (monday_start - saturday).total_seconds())
+        self.assertEqual(_seconds_until_start(saturday), (monday_start - saturday).total_seconds())
 
-
-    def test_call_up_email_has_short_subject_candle_color_and_remaining_time(self):
+    def test_email_includes_pattern_and_next_candle_expiry(self):
         signal_data = {
-            "action": "BUY",
+            "action": "BUY", "pattern": "Hammer",
+            "pattern_candle_time": "2026-11-30T10:20:00+00:00",
             "candle_time": "2026-11-30T10:25:00+00:00",
-            "candle_color": "RED",
-            "suggested_expiry_seconds": 265,
-            "ema20_5m": 1.09000, "ema50_5m": 1.08950,
-            "ema20_15m": 1.08980, "ema50_15m": 1.08900,
+            "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -194,20 +118,62 @@ class BinarySignalBotTests(unittest.TestCase):
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         body = message.get_content()
         self.assertEqual(message["Subject"], "Call Up")
-        self.assertIn("Previous candle: RED", body)
-        self.assertIn("Time remaining: 4 min 25 sec", body)
-        self.assertIn("5m EMA20: 1.09000", body)
-        self.assertNotIn("RSI(14)", body)
-        self.assertNotIn("ALERT ONLY", body)
+        self.assertIn("Pattern: Hammer", body)
+        self.assertIn("Suggested next-candle expiry: 5 minutes", body)
+        self.assertIn("4 min 25 sec", body)
 
-    def test_call_down_email_has_short_subject_and_red_candle(self):
+    def test_pending_call_is_marked_loss_only_after_next_candle_closes(self):
+        m5, _, _ = hammer_setup()
+        confirm_open = m5[-1]["datetime"]
+        outcome_open = confirm_open + timedelta(minutes=5)
+        state = {"pending_signal": {
+            "action": "BUY", "pattern": "Hammer",
+            "candle_time": confirm_open.isoformat(),
+        }}
+        self.assertIsNone(_resolve_pending_outcome(m5, state))
+        m5.append(candle(outcome_open, 1.0868, 1.0870, 1.0840, 1.0842))
+        self.assertEqual(_resolve_pending_outcome(m5, state), "LOSS")
+        self.assertTrue(state["recovery_after_loss"])
+        self.assertNotIn("pending_signal", state)
+
+    def test_pending_put_win_is_recorded(self):
+        m5, _, _ = hammer_setup()
+        confirm_open = m5[-1]["datetime"]
+        outcome_open = confirm_open + timedelta(minutes=5)
+        state = {"pending_signal": {
+            "action": "SELL", "pattern": "Shooting Star",
+            "candle_time": confirm_open.isoformat(),
+        }}
+        m5.append(candle(outcome_open, 1.0868, 1.0870, 1.0840, 1.0842))
+        self.assertEqual(_resolve_pending_outcome(m5, state), "WIN")
+        self.assertFalse(state["recovery_after_loss"])
+
+    def test_email_marks_second_chance_without_recommending_martingale(self):
         signal_data = {
-            "action": "SELL",
+            "action": "BUY", "pattern": "Hammer",
+            "pattern_candle_time": "2026-11-30T10:20:00+00:00",
             "candle_time": "2026-11-30T10:25:00+00:00",
-            "candle_color": "GREEN",
-            "suggested_expiry_seconds": 205,
-            "ema20_5m": 1.09000, "ema50_5m": 1.09050,
-            "ema20_15m": 1.09020, "ema50_15m": 1.09100,
+            "context_15m": "BEARISH", "suggested_expiry_seconds": 265,
+            "recovery_after_loss": True,
+        }
+        with patch.dict(os.environ, {
+            "GMAIL_SENDER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": "test-password",
+            "ALERT_TO": "recipient@example.com",
+        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
+            _send(signal_data)
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        body = message.get_content()
+        self.assertIn("SECOND-CHANCE SETUP", body)
+        self.assertIn("normal stake only", body)
+        self.assertIn("do not double", body)
+
+    def test_email_down_subject(self):
+        signal_data = {
+            "action": "SELL", "pattern": "Shooting Star",
+            "pattern_candle_time": "2026-11-30T10:20:00+00:00",
+            "candle_time": "2026-11-30T10:25:00+00:00",
+            "context_15m": "BULLISH", "suggested_expiry_seconds": 205,
         }
         with patch.dict(os.environ, {
             "GMAIL_SENDER": "sender@example.com",
@@ -217,8 +183,8 @@ class BinarySignalBotTests(unittest.TestCase):
             _send(signal_data)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
         self.assertEqual(message["Subject"], "Call Down")
-        self.assertIn("Previous candle: GREEN", message.get_content())
-        self.assertIn("Time remaining: 3 min 25 sec", message.get_content())
+        self.assertIn("Pattern: Shooting Star", message.get_content())
+
 
 if __name__ == "__main__":
     unittest.main()
