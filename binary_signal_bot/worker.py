@@ -255,7 +255,7 @@ def main():
                     state.pop("previous_outcome", None)
                     _save_state(state)
                     last_candle = candle
-                    log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle} second_chance={result['recovery_after_loss']} alert_delay_seconds={max(0,int(age))} next_candle_seconds_left={result['suggested_expiry_seconds']}")
+                    log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle} previous_direction_check={result.get('previous_direction_check') or 'none'} alert_delay_seconds={max(0,int(age))} next_candle_seconds_left={result['suggested_expiry_seconds']}")
             else:
                 log(f"NO_SIGNAL reason={result.get('reason', 'already_alerted_for_candle')}")
         except Exception as exc:
