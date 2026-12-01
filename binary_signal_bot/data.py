@@ -70,6 +70,25 @@ def _validate_recent_continuity(rows, minutes):
             expected += step
 
 
+def _validate_freshness(rows, minutes, now=None, interval=None):
+    """Reject candles more than the configured grace period past their close."""
+    if not rows:
+        raise MarketDataError("No completed candles available")
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    else:
+        current = current.astimezone(timezone.utc)
+    age = current - (rows[-1]["datetime"] + timedelta(minutes=minutes))
+    max_age = timedelta(seconds=FRESHNESS_GRACE_SECONDS)
+    label = interval or f"{minutes}m"
+    if age < timedelta(seconds=-30) or age > max_age:
+        raise MarketDataError(
+            f"Latest completed {label} candle is not fresh "
+            f"({age.total_seconds():.0f}s since close; maximum {max_age.total_seconds():.0f}s)"
+        )
+
+
 def fetch_closed_candles(interval: str, limit: int):
     if interval not in {"5m", "15m"}:
         raise ValueError("interval must be 5m or 15m")
@@ -102,12 +121,6 @@ def fetch_closed_candles(interval: str, limit: int):
     if len(rows) < min(60, limit):
         raise MarketDataError(f"Only {len(rows)} valid completed {interval} candles; insufficient history")
     minutes = 5 if interval == "5m" else 15
-    age = datetime.now(timezone.utc) - (rows[-1]["datetime"] + timedelta(minutes=minutes))
-    max_age = timedelta(minutes=minutes, seconds=FRESHNESS_GRACE_SECONDS)
-    if age < timedelta(seconds=-30) or age > max_age:
-        raise MarketDataError(
-            f"Latest completed {interval} candle is not fresh "
-            f"({age.total_seconds():.0f}s since close; maximum {max_age.total_seconds():.0f}s)"
-        )
+    _validate_freshness(rows, minutes, interval=interval)
     _validate_recent_continuity(rows, minutes)
     return rows[-limit:]
