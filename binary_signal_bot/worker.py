@@ -1,4 +1,4 @@
-"""Standalone EUR/USD binary signal email worker. Alert-only; no broker execution."""
+"""Standalone EUR/USD binary candlestick email worker. Alert-only; no broker execution."""
 import json, os, signal, smtplib, tempfile, time
 from datetime import datetime, time as clock_time, timedelta, timezone
 from email.message import EmailMessage
@@ -15,16 +15,18 @@ FX_FRIDAY_CLOSE = clock_time(17, 0)
 FX_SUNDAY_OPEN = clock_time(17, 5)
 STATE_FILE = os.environ.get("EURUSD_STATE_FILE", ".eurusd_binary_state.json")
 
+
 def log(message):
     print(f"[{datetime.now(IST).isoformat(timespec='seconds')}] {message}", flush=True)
+
 
 def _stop(signum, frame):
     global STOP
     STOP = True
     log(f"STOP_REQUESTED signal={signum}")
 
+
 def _market_is_open(now):
-    """Approximate global spot-FX session; New York clock handles DST."""
     ny = now.astimezone(NEW_YORK)
     weekday = ny.weekday()
     local_time = ny.time().replace(tzinfo=None)
@@ -36,26 +38,30 @@ def _market_is_open(now):
         return local_time >= FX_SUNDAY_OPEN
     return False
 
-def _load_last_candle(path=STATE_FILE):
-    """Load the last emailed candle so a worker restart does not resend it."""
+
+def _load_state(path=STATE_FILE):
     try:
         with open(path, "r", encoding="utf-8") as handle:
             state = json.load(handle)
-        value = state.get("last_emailed_candle") if isinstance(state, dict) else None
-        return value if isinstance(value, str) else None
+        if isinstance(state, dict):
+            return state
+        # Migrate the old state file, which contained only a candle timestamp string.
+        if isinstance(state, str):
+            return {"last_emailed_candle": state}
+        return {}
     except FileNotFoundError:
-        return None
+        return {}
     except (OSError, ValueError, TypeError) as exc:
-        log(f"STATE_LOAD_WARNING {type(exc).__name__}: starting without persisted dedupe state")
-        return None
+        log(f"STATE_LOAD_WARNING {type(exc).__name__}: starting without persisted state")
+        return {}
 
-def _save_last_candle(candle, path=STATE_FILE):
-    """Atomically persist a successfully emailed candle."""
+
+def _save_state(state, path=STATE_FILE):
     directory = os.path.dirname(os.path.abspath(path))
     fd, temporary = tempfile.mkstemp(prefix=".eurusd-state-", suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"last_emailed_candle": candle}, handle)
+            json.dump(state, handle)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -67,6 +73,52 @@ def _save_last_candle(candle, path=STATE_FILE):
             pass
         raise
 
+
+def _load_last_candle(path=STATE_FILE):
+    value = _load_state(path).get("last_emailed_candle")
+    return value if isinstance(value, str) else None
+
+
+def _save_last_candle(candle, path=STATE_FILE):
+    state = _load_state(path)
+    state["last_emailed_candle"] = candle
+    _save_state(state, path)
+
+
+def _resolve_pending_outcome(m5, state):
+    """Resolve the previous prediction only after its full 5m outcome candle closes."""
+    pending = state.get("pending_signal")
+    if not isinstance(pending, dict):
+        return None
+    try:
+        confirmation_open = datetime.fromisoformat(pending["candle_time"].replace("Z", "+00:00"))
+        outcome_open = confirmation_open + timedelta(minutes=5)
+        expected_direction = pending["action"]
+    except (KeyError, TypeError, ValueError):
+        state.pop("pending_signal", None)
+        return "INVALID_PENDING_STATE"
+    candle = next((row for row in m5 if row["datetime"] == outcome_open), None)
+    if candle is None:
+        return None
+    if candle["close"] == candle["open"]:
+        outcome = "DOJI"
+    elif (expected_direction == "BUY" and candle["close"] > candle["open"]) or (
+        expected_direction == "SELL" and candle["close"] < candle["open"]
+    ):
+        outcome = "WIN"
+    else:
+        outcome = "LOSS"
+    state["previous_outcome"] = {
+        "outcome": outcome,
+        "pattern": pending.get("pattern"),
+        "action": expected_direction,
+        "outcome_candle_time": outcome_open.isoformat(),
+    }
+    state["recovery_after_loss"] = outcome == "LOSS"
+    state.pop("pending_signal", None)
+    return outcome
+
+
 def _send(signal_data):
     sender, password = os.environ.get("GMAIL_SENDER"), os.environ.get("GMAIL_APP_PASSWORD")
     recipient = os.environ.get("ALERT_TO")
@@ -76,36 +128,40 @@ def _send(signal_data):
     msg = EmailMessage()
     msg["Subject"] = "Call Up" if action == "UP" else "Call Down"
     msg["From"], msg["To"] = sender, recipient
-    candle_close = datetime.fromisoformat(
-        signal_data["candle_time"].replace("Z", "+00:00")
-    ) + timedelta(minutes=5)
-    candle_close_ist = candle_close.astimezone(IST)
-    candle_clock = candle_close_ist.strftime("%I:%M:%S %p").lstrip("0")
+    confirm_close = datetime.fromisoformat(signal_data["candle_time"].replace("Z", "+00:00")) + timedelta(minutes=5)
+    confirm_close_ist = confirm_close.astimezone(IST)
+    candle_clock = confirm_close_ist.strftime("%I:%M:%S %p").lstrip("0")
     remaining = signal_data["suggested_expiry_seconds"]
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
-    color = signal_data.get("candle_color", "UNKNOWN")
+    recovery_note = ""
+    if signal_data.get("recovery_after_loss"):
+        recovery_note = (
+            "\nSECOND-CHANCE SETUP: the previous signal lost. This is a fresh, independent setup. "
+            "Use your normal stake only; do not double or increase it to recover a loss.\n"
+        )
     msg.set_content(
         f"EUR/USD — CALL {action}\n\n"
-        f"Previous candle: {color}\n"
-        f"Candle closed (IST): {candle_clock}\n"
-        f"Time remaining: {remaining_minutes} min {remaining_seconds} sec\n\n"
-        f"5m EMA20: {signal_data['ema20_5m']:.5f}\n"
-        f"5m EMA50: {signal_data['ema50_5m']:.5f}\n\n"
-        f"15m EMA20: {signal_data['ema20_15m']:.5f}\n"
-        f"15m EMA50: {signal_data['ema50_15m']:.5f}\n\n"
+        f"Pattern: {signal_data['pattern']}\n"
+        f"Pattern candle: {signal_data['pattern_candle_time']}\n"
+        f"Confirmation candle closed (IST): {candle_clock}\n"
+        f"15m context: {signal_data['context_15m']}\n"
+        f"Suggested next-candle expiry: 5 minutes\n"
+        f"Time remaining in next candle: {remaining_minutes} min {remaining_seconds} sec\n"
+        f"{recovery_note}\n"
+        "This signal predicts the candle immediately after the confirmation candle. "
         "Check the LIVE Olymptrade EUR/USD quote before acting."
     )
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
         smtp.login(sender, password)
         smtp.send_message(msg)
 
+
 def _in_scan_window(now):
     local = now.astimezone(IST)
     if not _market_is_open(now):
         return False
-    # Start at 11:30 IST on weekdays; keep Friday's FX session running
-    # into Saturday IST until the New York Friday close.
     return (local.weekday() < 5 and local.time().replace(tzinfo=None) >= SCAN_START) or local.weekday() == 5
+
 
 def _seconds_until_start(now):
     local = now.astimezone(IST)
@@ -116,13 +172,15 @@ def _seconds_until_start(now):
         start += timedelta(days=1)
     return max(1, (start.astimezone(timezone.utc) - now).total_seconds())
 
+
 def main():
     global STOP
     STOP = False
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    log("EURUSD_BINARY_BOT_STARTED symbol=EUR/USD start_time=11:30_IST weekdays=true friday_session_continues_until_new_york_17:00=true poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
-    last_candle = _load_last_candle()
+    log("EURUSD_BINARY_CANDLESTICK_BOT_STARTED patterns=18 confirmation=next_completed_5m_candle prediction=following_5m_candle poll_seconds=20 alert_only=true pandas=false price_feed=biquote_external olymptrade_chart_match=unverified")
+    state = _load_state()
+    last_candle = state.get("last_emailed_candle")
     log(f"DEDUPE_STATE_LOADED last_emailed_candle={last_candle or 'none'}")
     while not STOP:
         now = datetime.now(timezone.utc)
@@ -130,15 +188,20 @@ def main():
             delay = int(_seconds_until_start(now))
             log(f"IDLE_WAIT market_open={_market_is_open(now)} until_next_1130_IST seconds={delay}")
             for _ in range(delay):
-                if STOP: break
+                if STOP:
+                    break
                 time.sleep(1)
             continue
         try:
             m5 = fetch_closed_candles("5m", 288)
             m15 = fetch_closed_candles("15m", 192)
+            outcome = _resolve_pending_outcome(m5, state)
+            if outcome:
+                log(f"PREVIOUS_SIGNAL_OUTCOME outcome={outcome} details={state.get('previous_outcome')}")
+                _save_state(state)
             scan_time = datetime.now(timezone.utc)
             result = evaluate_strict(m5, m15, now=scan_time)
-            log(f"STRICT_LIVE action={result.get('action')} reason={result.get('reason')} candle={result.get('candle_time', 'none')}")
+            log(f"CANDLESTICK_LIVE action={result.get('action')} pattern={result.get('pattern', 'none')} reason={result.get('reason')} candle={result.get('candle_time', 'none')}")
             candle = result.get("candle_time")
             if result.get("action") in {"BUY", "SELL"} and candle and candle != last_candle:
                 candle_dt = datetime.fromisoformat(candle.replace("Z", "+00:00"))
@@ -149,18 +212,27 @@ def main():
                     log(f"SIGNAL_REJECTED_EARLY candle={candle}")
                 else:
                     result["suggested_expiry_seconds"] = max(0, 300 - max(0, int(age)))
+                    result["recovery_after_loss"] = bool(state.get("recovery_after_loss"))
                     _send(result)
-                    _save_last_candle(candle)
+                    state["last_emailed_candle"] = candle
+                    state["pending_signal"] = {
+                        "action": result["action"], "pattern": result["pattern"],
+                        "candle_time": candle,
+                    }
+                    state["recovery_after_loss"] = False
+                    _save_state(state)
                     last_candle = candle
-                    log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} candle={candle} alert_delay_seconds={max(0,int(age))} suggested_expiry_seconds={result['suggested_expiry_seconds']}")
+                    log(f"SIGNAL_EMAIL_SENT direction={'UP' if result['action']=='BUY' else 'DOWN'} pattern={result['pattern']} candle={candle} second_chance={result['recovery_after_loss']} alert_delay_seconds={max(0,int(age))} next_candle_seconds_left={result['suggested_expiry_seconds']}")
             else:
-                log(f"NO_SIGNAL reason={result.get('reason','already_alerted_for_candle')}")
+                log(f"NO_SIGNAL reason={result.get('reason', 'already_alerted_for_candle')}")
         except Exception as exc:
             log(f"SCAN_ERROR {type(exc).__name__}: {exc}; no signal sent")
         for _ in range(POLL_SECONDS):
-            if STOP: break
+            if STOP:
+                break
             time.sleep(1)
-    log("EURUSD_BINARY_BOT_STOPPED")
+    log("EURUSD_BINARY_CANDLESTICK_BOT_STOPPED")
+
 
 if __name__ == "__main__":
     main()
