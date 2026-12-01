@@ -191,17 +191,32 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(result["action"], "WAIT")
         self.assertIn("not fully closed", result["reason"])
 
-    def test_early_setup_conflict_returns_one_mixed_setup(self):
+    def test_early_setup_conflicting_patterns_follow_bullish_15m_context(self):
         m5, m15, now = hammer_setup()
         stamp = m5[-1]["datetime"]
         m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        for i, row in enumerate(m15):
+            row["close"] = 1.0 + i * 0.01
         with patch("binary_signal_bot.strict_strategy._detect_patterns", return_value=[
             ("Bullish Engulfing", "BUY"), ("Bearish Engulfing", "SELL")
         ]):
             result = evaluate_early_setup(m5, m15, now)
-        self.assertEqual(result["action"], "MIXED")
+        self.assertEqual(result["action"], "BUY")
         self.assertIn("Bullish Engulfing", result["pattern"])
-        self.assertIn("Bearish Engulfing", result["pattern"])
+        self.assertNotIn("Bearish Engulfing", result["pattern"])
+
+    def test_early_setup_conflicting_patterns_wait_when_15m_is_flat(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-1]["datetime"]
+        m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        for row in m15:
+            row["close"] = 1.0
+        with patch("binary_signal_bot.strict_strategy._detect_patterns", return_value=[
+            ("Bullish Engulfing", "BUY"), ("Bearish Engulfing", "SELL")
+        ]):
+            result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "WAIT")
+        self.assertEqual(result["context_15m"], "FLAT")
 
     def test_mixed_email_shows_both_checks_and_no_call_rule(self):
         signal_data = {
