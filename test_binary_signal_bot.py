@@ -9,7 +9,7 @@ from binary_signal_bot.strict_strategy import evaluate_strict, evaluate_early_se
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
-    _remaining_signal_window,
+    _remaining_signal_window, _setup_slot_key,
 )
 
 
