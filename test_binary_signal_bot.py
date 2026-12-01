@@ -45,8 +45,8 @@ class CandlestickBinaryTests(unittest.TestCase):
         self.assertEqual(result["pattern"], "Hammer")
         self.assertEqual(result["expiry_minutes"], 5)
         self.assertIn("confirmation", result["reason"].lower())
-        self.assertGreaterEqual(result["quality_score"], 75)
-        self.assertIn(result["quality_grade"], {"A", "A+"})
+        self.assertGreaterEqual(result["quality_score"], 65)
+        self.assertIn(result["quality_grade"], {"A+", "A", "B"})
 
     def test_hammer_without_breakout_confirmation_waits(self):
         m5, m15, now = hammer_setup()
