@@ -129,7 +129,7 @@ class CandlestickBinaryTests(unittest.TestCase):
         monday_start = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
         self.assertEqual(_seconds_until_start(saturday), (monday_start - saturday).total_seconds())
 
-    def test_email_is_compact_and_shows_detection_time_and_remaining(self):
+    def test_email_matches_approved_five_line_template(self):
         signal_data = {
             "action": "BUY", "pattern": "Inside Bar",
             "pattern_candle_time": "2026-12-01T07:50:00+00:00",
@@ -149,18 +149,21 @@ class CandlestickBinaryTests(unittest.TestCase):
         }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
             _send(signal_data)
         message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
-        body = message.get_content()
-        self.assertEqual(message["Subject"], "Call Up")
+        self.assertEqual(message["Subject"], "EUR/USD — CALL UP")
+        plain = message.get_body(preferencelist=("plain",)).get_content()
         self.assertEqual(
-            body,
-            "EUR/USD — CALL UP\n"
-            "Detected at: 1:30:23 PM IST\n"
-            "Time remaining: 4 min 36 sec\n",
+            plain,
+            "DETECTED AT: 1:30:23 PM IST\\n"
+            "\\nEUR/USD — CALL UP\\n"
+            "\\nPattern: Inside Bar\\n"
+            "\\nSignal quality: 92/100 (A+)\\n"
+            "\\nTime remaining: 4 min 36 sec\\n",
         )
-        self.assertNotIn("pattern", body.lower())
-        self.assertNotIn("quality", body.lower())
-        self.assertNotIn("Martingale", body)
-        self.assertNotIn("Suggested trade duration", body)
+        html = message.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("<strong>DETECTED AT: 1:30:23 PM IST</strong>", html)
+        self.assertNotIn("warning", html.lower())
+        self.assertNotIn("martingale", plain.lower())
+        self.assertNotIn("Suggested trade duration", plain)
 
     def test_pending_call_is_direction_mismatch_not_a_claimed_binary_loss(self):
         m5, _, _ = hammer_setup()
