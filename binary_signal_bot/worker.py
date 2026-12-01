@@ -148,9 +148,9 @@ def _send(signal_data):
     remaining_minutes, remaining_seconds = divmod(remaining, 60)
     detected = signal_data.get("detected_patterns") or [signal_data["pattern"]]
     recovery_note = (
-        "SECOND-CHANCE SETUP: the previous signal lost; this is a fresh, independent setup.\\n"
+        "SECOND-CHANCE SETUP: the previous signal lost; this is a fresh, independent setup.\n"
         if signal_data.get("recovery_after_loss") else
-        "Recovery status: no previous losing signal is pending.\\n"
+        "Recovery status: no previous losing signal is pending.\n"
     )
     grade = signal_data.get("quality_grade")
     stake_note = (
@@ -159,21 +159,21 @@ def _send(signal_data):
         "A/A+ grade — follow your pre-set stake limit; do not increase after a loss."
     )
     msg.set_content(
-        f"EUR/USD — CALL {action}\\n\\n"
-        f"Primary pattern: {signal_data['pattern']}\\n"
-        f"All detected patterns: {', '.join(detected)}\\n"
-        f"Signal quality: {signal_data.get('quality_score', 'N/A')}/100 ({grade or 'N/A'})\\n"
-        f"Stake caution: {stake_note}\\n"
-        f"Quality breakdown: {signal_data.get('quality_components', {})}\\n"
-        f"Pattern candle: {signal_data['pattern_candle_time']}\\n"
-        f"Pattern candle OHLC: {_format_candle_details(signal_data.get('pattern_candle_details'))}\\n"
-        f"Confirmation candle closed (IST): {candle_clock}\\n"
-        f"Confirmation candle OHLC: {_format_candle_details(signal_data.get('confirmation_candle_details'))}\\n"
-        f"15m context: {signal_data['context_15m']}\\n"
-        f"Suggested next-candle expiry: 5 minutes\\n"
-        f"Time remaining in next candle: {remaining_minutes} min {remaining_seconds} sec\\n"
-        f"Martingale assessment: NOT RECOMMENDED — no candlestick pattern makes the next candle certain. Do not double or increase stake to recover losses.\\n"
-        f"{recovery_note}\\n"
+        f"EUR/USD — CALL {action}\n\n"
+        f"Primary pattern: {signal_data['pattern']}\n"
+        f"All detected patterns: {', '.join(detected)}\n"
+        f"Signal quality: {signal_data.get('quality_score', 'N/A')}/100 ({grade or 'N/A'})\n"
+        f"Stake caution: {stake_note}\n"
+        f"Quality breakdown: {signal_data.get('quality_components', {})}\n"
+        f"Pattern candle: {signal_data['pattern_candle_time']}\n"
+        f"Pattern candle OHLC: {_format_candle_details(signal_data.get('pattern_candle_details'))}\n"
+        f"Confirmation candle closed (IST): {candle_clock}\n"
+        f"Confirmation candle OHLC: {_format_candle_details(signal_data.get('confirmation_candle_details'))}\n"
+        f"15m context: {signal_data['context_15m']}\n"
+        f"Suggested next-candle expiry: 5 minutes\n"
+        f"Time remaining in next candle: {remaining_minutes} min {remaining_seconds} sec\n"
+        f"Martingale assessment: NOT RECOMMENDED — no candlestick pattern makes the next candle certain. Do not double or increase stake to recover losses.\n"
+        f"{recovery_note}\n"
         "This signal predicts the candle immediately after the confirmation candle. "
         "Check the LIVE Olymptrade EUR/USD quote before acting."
     )
