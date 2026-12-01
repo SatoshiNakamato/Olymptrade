@@ -244,10 +244,10 @@ def evaluate_strict(m5, m15, now=None):
     quality_score, quality_grade, quality_components = _quality_score(
         pattern_name, direction, confirm, mother, context
     )
-    if quality_score < 75:
+    if quality_score < 65:
         return {
             "action": "WAIT",
-            "reason": f"{pattern_name}: signal quality {quality_score}/100 ({quality_grade}) is below the A-grade threshold",
+            "reason": f"{pattern_name}: signal quality {quality_score}/100 ({quality_grade}) is below the B-grade threshold",
             "quality_score": quality_score,
             "quality_grade": quality_grade,
             "quality_components": quality_components,
