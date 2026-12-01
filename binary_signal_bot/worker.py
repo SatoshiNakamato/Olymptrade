@@ -4,7 +4,7 @@ from datetime import datetime, time as clock_time, timedelta, timezone
 from email.message import EmailMessage
 from zoneinfo import ZoneInfo
 from .data import fetch_closed_candles
-from .strict_strategy import evaluate_early_setup
+from .strict_strategy import evaluate_early_setup, evaluate_recovery_confirmation
 
 IST = ZoneInfo("Asia/Kolkata")
 NEW_YORK = ZoneInfo("America/New_York")
@@ -160,9 +160,9 @@ def _send(signal_data):
         msg["Subject"] = f"EUR/USD — MARTINGALE {direction}"
         msg["From"], msg["To"] = sender, recipient
         msg.set_content(
-            f"DETECTED AT: {detected_label} IST\\n\\n"
-            f"POSSIBLE {direction} RECOVERY CONFIRMATION\\n\\n"
-            f"{signal_data.get('reason', '')}\\n\\n"
+            f"DETECTED AT: {detected_label} IST\n\n"
+            f"POSSIBLE {direction} RECOVERY CONFIRMATION\n\n"
+            f"{signal_data.get('reason', '')}\n\n"
             "Alert only. Not a certain outcome. Decide yourself whether to act."
         )
         with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
