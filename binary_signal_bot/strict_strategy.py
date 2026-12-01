@@ -280,12 +280,23 @@ def evaluate_early_setup(m5, m15, now=None):
     if not directional:
         return {"action": "WAIT", "reason": "No directional setup pattern on latest completed candle"}
     directions = {direction for _, direction in directional}
-    if len(directions) != 1:
-        return {"action": "WAIT", "reason": "Conflicting bullish and bearish setup patterns"}
-    direction = next(iter(directions))
-    name = directional[0][0]
     setup = m5[-1]
     context = _context(m15)
+    if len(directions) > 1:
+        names = [name for name, _ in directional]
+        return {
+            "action": "MIXED",
+            "symbol": "EUR/USD",
+            "pattern": " + ".join(names),
+            "detected_patterns": [pattern for pattern, _ in detections],
+            "pattern_candle_time": setup["datetime"].isoformat(),
+            "setup_candle_details": _candle_details(setup),
+            "context_15m": context,
+            "signal_time": current.isoformat(),
+            "reason": "Mixed bullish and bearish patterns; wait for the next completed 5m candle and choose only one clear direction",
+        }
+    direction = next(iter(directions))
+    name = directional[0][0]
     return {
         "action": direction,
         "symbol": "EUR/USD",

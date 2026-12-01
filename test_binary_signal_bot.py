@@ -9,7 +9,7 @@ from binary_signal_bot.strict_strategy import evaluate_strict, evaluate_early_se
 from binary_signal_bot.worker import (
     _in_scan_window, _seconds_until_start, _market_is_open,
     _load_last_candle, _save_last_candle, _send, _resolve_pending_outcome,
-    _remaining_signal_window,
+    _remaining_signal_window, _setup_slot_key,
 )
 
 
@@ -145,6 +145,44 @@ class CandlestickBinaryTests(unittest.TestCase):
         result = evaluate_early_setup(m5, m15, now - timedelta(minutes=2))
         self.assertEqual(result["action"], "WAIT")
         self.assertIn("not fully closed", result["reason"])
+
+    def test_early_setup_conflict_returns_one_mixed_setup(self):
+        m5, m15, now = hammer_setup()
+        stamp = m5[-1]["datetime"]
+        m5[-1] = candle(stamp, 1.0833, 1.0848, 1.0770, 1.0839)
+        with patch("binary_signal_bot.strict_strategy._detect_patterns", return_value=[
+            ("Bullish Engulfing", "BUY"), ("Bearish Engulfing", "SELL")
+        ]):
+            result = evaluate_early_setup(m5, m15, now)
+        self.assertEqual(result["action"], "MIXED")
+        self.assertIn("Bullish Engulfing", result["pattern"])
+        self.assertIn("Bearish Engulfing", result["pattern"])
+
+    def test_mixed_email_shows_both_checks_and_no_call_rule(self):
+        signal_data = {
+            "action": "MIXED",
+            "pattern": "Bullish Engulfing + Bearish Engulfing",
+            "alert_sent_time": "2026-12-01T08:00:23+00:00",
+        }
+        with patch.dict(os.environ, {
+            "GMAIL_SENDER": "sender@example.com",
+            "GMAIL_APP_PASSWORD": "test-password",
+            "ALERT_TO": "recipient@example.com",
+        }), patch("binary_signal_bot.worker.smtplib.SMTP_SSL") as smtp:
+            _send(signal_data)
+        message = smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        self.assertEqual(message["Subject"], "EUR/USD — MIXED SETUP — WAIT")
+        body = message.get_body(preferencelist=("plain",)).get_content()
+        self.assertIn("bigger GREEN body", body)
+        self.assertIn("bigger RED body", body)
+        self.assertIn("If both or neither qualify, NO CALL", body)
+
+    def test_dedupe_uses_five_minute_slot_not_raw_timestamp(self):
+        first = "2026-12-01T08:15:00+00:00"
+        same_slot = "2026-12-01T08:15:28+00:00"
+        next_slot = "2026-12-01T08:20:00+00:00"
+        self.assertEqual(_setup_slot_key(first), _setup_slot_key(same_slot))
+        self.assertNotEqual(_setup_slot_key(first), _setup_slot_key(next_slot))
 
     def test_email_contains_simple_manual_up_confirmation_rule(self):
         signal_data = {
