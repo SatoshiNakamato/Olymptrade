@@ -13,7 +13,7 @@ UTC = timezone.utc
 class LiquiditySweepTests(unittest.TestCase):
     def test_sweep_requires_penetration_reentry_and_body(self):
         level = 1.1000
-        good = {"open": 1.0998, "high": 1.1001, "low": 1.0998,
+        good = {"open": 1.0997, "high": 1.1001, "low": 1.0998,
                 "close": 1.09995}
         self.assertTrue(sweep(good, level, "LOW"))
         shallow = dict(good, low=1.09995)
