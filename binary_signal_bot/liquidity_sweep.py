@@ -95,26 +95,29 @@ def _range_of(rows):
 
 
 def compression_range(m5, now, summer=None):
-    """Winter IST 11:30-12:29; summer uses prior-day range via caller."""
-    local = _aware(now).astimezone(IST)
+    """Return the completed winter IST 11:30-12:30 range; never use a partial window."""
+    now = _aware(now)
+    local = now.astimezone(IST)
     if summer is None:
-        # London clock determines UK summer; this preserves independent DST handling.
-        summer = bool(_aware(now).astimezone(LONDON).dst())
+        summer = bool(now.astimezone(LONDON).dst())
     if summer:
         return None
     start = local.replace(hour=11, minute=30, second=0, microsecond=0)
     end = local.replace(hour=12, minute=30, second=0, microsecond=0)
-    rows = [r for r in m5 if start <= _aware(r["datetime"]).astimezone(IST) < end
-            and _aware(r["datetime"]) + timedelta(minutes=5) <= _aware(now)]
+    if local < end:
+        return None
+    rows = [r for r in _closed(m5, 5, now)
+            if start <= _aware(r["datetime"]).astimezone(IST) < end]
     return _range_of(rows) if len(rows) >= 10 else None
 
 
-def asian_range(m5):
-    """00:00-07:00 Europe/London, calculated from a 24h feed."""
+def asian_range(m5, now=None):
+    """00:00-07:00 Europe/London from a separately supplied 24-hour feed."""
+    now = _aware(now or datetime.now(UTC))
     rows = []
-    for r in m5:
+    for r in _closed(m5, 5, now):
         local = _aware(r["datetime"]).astimezone(LONDON)
-        if local.hour < 7:
+        if local.hour < 7: 
             rows.append(r)
     if not rows:
         return None
@@ -243,18 +246,23 @@ def engulfing(sweep_candle, confirm_candle, direction):
             and float(confirm_candle["close"]) <= float(sweep_candle["open"]))
 
 
-def choose_levels(d1, m5, now, current_price, summer=None, exclude_latest=0):
-    """Priority: previous-day extreme, compression, Asian extreme."""
+def choose_levels(d1, m5, now, current_price, summer=None, exclude_latest=0,
+                  block_start=None, block_end=None):
+    """Priority ladder; FIRST_SWEEP is a wick-only test scoped to this block."""
     d1c = _closed(d1, 1440, now)
     if not d1c:
         return []
     prev = d1c[-1]
     today = _today_rows(m5, now)
+    if block_start is not None:
+        start = _aware(block_start)
+        end = _aware(block_end) if block_end is not None else _aware(now)
+        today = [x for x in today if start <= _aware(x["datetime"]) < end]
     if exclude_latest:
-        excluded = { _aware(x["datetime"]) for x in m5[-exclude_latest:] }
+        excluded = {_aware(x["datetime"]) for x in m5[-exclude_latest:]}
         today = [x for x in today if _aware(x["datetime"]) not in excluded]
     comp = compression_range(m5, now, summer)
-    asian = asian_range(m5)
+    asian = asian_range(m5, now)
     candidates = [
         ("PRIOR_DAY", "HIGH", float(prev["high"]), "PUT"),
         ("PRIOR_DAY", "LOW", float(prev["low"]), "CALL"),
@@ -269,7 +277,13 @@ def choose_levels(d1, m5, now, current_price, summer=None, exclude_latest=0):
     for rung, side, level, direction in candidates:
         if abs(current_price - level) / PIP > MAX_LEVEL_DISTANCE_PIPS:
             continue
-        already_swept = any(sweep(c, level, side) for c in today)
+        # FIRST_SWEEP is any >=1 pip wick beyond this level, irrespective of
+        # candle colour, close location or minimum sweep-body requirement.
+        already_swept = any(
+            (level - float(c["low"]) >= MIN_SWEEP_PIPS * PIP) if side == "LOW"
+            else (float(c["high"]) - level >= MIN_SWEEP_PIPS * PIP)
+            for c in today
+        )
         if not already_swept:
             valid.append({"rung": rung, "side": side, "level": level,
                           "direction": direction})
@@ -328,7 +342,10 @@ def evaluate(m5, h1, d1, quote, now, state=None):
     if bias not in {"CALL", "PUT"}:
         return {"action": "WAIT", "reason": "H1 EMA50/EMA200 bias is flat or unavailable"}
     current = (bid + ask) / 2
-    levels = choose_levels(d1, bars, now, current, exclude_latest=2)
+    levels = choose_levels(
+        d1, bars, now, current, exclude_latest=2,
+        block_start=block["start"], block_end=now
+    )
     levels = [x for x in levels if x["direction"] == bias]
     if not levels:
         return {"action": "WAIT", "reason": "No valid unswept level within 25 pips in H1 bias"}
@@ -345,7 +362,10 @@ def evaluate(m5, h1, d1, quote, now, state=None):
             continue
         fill = ask if bias == "CALL" else bid
         slippage = abs(fill - float(confirm_bar["close"])) / PIP
-        if slippage > 2.0:
+        # Section 0 defines the combined slippage/spread skip. The separate
+        # hard spread gate above remains mandatory at FIRE, so slippage alone
+        # must not become an additional undocumented rejection gate.
+        if slippage > 2.0 and spread > MAX_SPREAD_PIPS:
             continue
         if confirm_close + timedelta(seconds=TARGET_SECONDS) > _aware(block["end"]) + timedelta(minutes=5):
             continue
