@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-import time
+import hmac
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -24,9 +24,10 @@ def _utc_now():
 
 class TelegramAckTransport:
     def __init__(self, state_path="state/telegram_ack.json", token=None, chat_id=None,
-                 api_root="https://api.telegram.org", clock=None):
+                 api_root="https://api.telegram.org", clock=None, webhook_secret_token=None):
         self.token = token or os.getenv("TELEGRAM_BOT_TOKEN")
         self.chat_id = str(chat_id or os.getenv("TELEGRAM_CHAT_ID") or "")
+        self.webhook_secret_token = webhook_secret_token or os.getenv("TELEGRAM_WEBHOOK_SECRET")
         self.api_root = api_root.rstrip("/")
         self.path = Path(state_path)
         self.clock = clock or _utc_now
@@ -112,7 +113,10 @@ class TelegramAckTransport:
             "callback_query_id": callback_id, "text": text, "show_alert": False,
         })
 
-    def handle_update(self, update, now=None):
+    def handle_update(self, update, now=None, webhook_secret=None):
+        if not self.webhook_secret_token or not webhook_secret or not hmac.compare_digest(
+                str(webhook_secret), str(self.webhook_secret_token)):
+            return {"accepted": False, "reason": "unauthenticated_webhook"}
         query = update.get("callback_query") if isinstance(update, dict) else None
         if not isinstance(query, dict):
             return {"accepted": False, "reason": "not_callback"}
