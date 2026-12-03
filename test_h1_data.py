@@ -76,7 +76,7 @@ class H1ProviderContractTests(unittest.TestCase):
     def test_arming_blocked_on_single_3_1_pip_outlier(self):
         rows = m5_rows(24)
         # Alter every M5 bar in one hour, shifting the resulting H/L/C by 3.1 pips.
-        target = rows[-12:]
+        target = rows[-24:-12]
         for row in target:
             for key in ("open", "high", "low", "close"):
                 row[key] += 0.00031
