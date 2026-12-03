@@ -107,8 +107,9 @@ def get_candles(pair="EUR/USD", tf="M5", count=288, completed_only=True, now=Non
         rows.append({"datetime": stamp, "open": values["o"], "high": values["h"],
                      "low": values["l"], "close": values["c"], "complete": complete})
     rows.sort(key=lambda row: row["datetime"])
-    if len(rows) < int(count):
-        raise MarketDataError(f"Biquote {tf} depth short: requested {count}, received {len(rows)} completed")
+    minimum = 240 if tf == "M5" else 25
+    if len(rows) < minimum:
+        raise MarketDataError(f"Biquote {tf} depth short: need at least {minimum} completed bars, received {len(rows)}")
     return rows[-int(count):]
 
 
