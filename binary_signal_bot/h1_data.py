@@ -10,11 +10,13 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from .biquote_adapter import get_candles, MarketDataError, parse_timestamp
+from .strategy_config import CONFIG
 
 UTC = timezone.utc
-PIP = 0.0001
+H1_CONFIG = CONFIG["data_sources"]["h1"]
+PIP = float(CONFIG["pip"])
 MASSIVE_ROOT = "https://api.massive.com"
-TICKER = "C:EURUSD"
+TICKER = H1_CONFIG["ticker"]
 
 
 class H1FeedError(RuntimeError):
@@ -62,8 +64,10 @@ def _massive_request(api_key, start, end, timeout=12):
     return payload
 
 
-def fetch_massive_h1(api_key=None, now=None, minimum_bars=250, lookback_days=45):
+def fetch_massive_h1(api_key=None, now=None, minimum_bars=None, lookback_days=None):
     """Fetch a reproducible full H1 series from Massive; no Biquote splicing."""
+    minimum_bars = int(minimum_bars if minimum_bars is not None else H1_CONFIG["provider_bars_minimum"])
+    lookback_days = int(lookback_days if lookback_days is not None else H1_CONFIG["lookback_days"])
     current = now or datetime.now(UTC)
     if current.tzinfo is None:
         raise H1FeedError("now must be timezone-aware")
@@ -100,8 +104,11 @@ def fetch_massive_h1(api_key=None, now=None, minimum_bars=250, lookback_days=45)
     return rows
 
 
-def compare_h1_feeds(massive_rows, biquote_m5_rows, min_overlap=20,
-                     mean_limit_pips=1.5, bucket_limit_pips=3.0):
+def compare_h1_feeds(massive_rows, biquote_m5_rows, min_overlap=None,
+                     mean_limit_pips=None, bucket_limit_pips=None):
+    min_overlap = int(min_overlap if min_overlap is not None else H1_CONFIG["overlap_minimum_buckets"])
+    mean_limit_pips = float(mean_limit_pips if mean_limit_pips is not None else H1_CONFIG["mean_absolute_difference_max_pips"])
+    bucket_limit_pips = float(bucket_limit_pips if bucket_limit_pips is not None else H1_CONFIG["single_bucket_difference_max_pips"])
     """Compare high/low/close independently. Biquote overlap is validation only."""
     check_rows = aggregate_biquote_m5_to_h1(biquote_m5_rows)
     massive = {row["datetime"].astimezone(UTC): row for row in massive_rows}
@@ -130,12 +137,12 @@ def compare_h1_feeds(massive_rows, biquote_m5_rows, min_overlap=20,
 
 class DailyH1Validator:
     """Integration + once-daily revalidation. A breach persists a human-clear lock."""
-    def __init__(self, state_path, min_overlap=20, mean_limit_pips=1.5,
-                 bucket_limit_pips=3.0):
+    def __init__(self, state_path, min_overlap=None, mean_limit_pips=None,
+                 bucket_limit_pips=None):
         self.path = Path(state_path)
-        self.min_overlap = int(min_overlap)
-        self.mean_limit_pips = float(mean_limit_pips)
-        self.bucket_limit_pips = float(bucket_limit_pips)
+        self.min_overlap = int(min_overlap if min_overlap is not None else H1_CONFIG["overlap_minimum_buckets"])
+        self.mean_limit_pips = float(mean_limit_pips if mean_limit_pips is not None else H1_CONFIG["mean_absolute_difference_max_pips"])
+        self.bucket_limit_pips = float(bucket_limit_pips if bucket_limit_pips is not None else H1_CONFIG["single_bucket_difference_max_pips"])
 
     def _read(self):
         try:
@@ -170,10 +177,10 @@ class DailyH1Validator:
         return result
 
     def require_arming(self, massive_rows, biquote_m5_rows, now=None, integration=False):
-        if len(massive_rows) < 200:
+        if len(massive_rows) < int(H1_CONFIG["ema_minimum_completed_bars"]):
             raise H1FeedError("H1 EMA200 requires at least 200 completed Provider B bars")
         result = self.validate(massive_rows, biquote_m5_rows, now, integration)
-        if len(massive_rows) < 250:
+        if len(massive_rows) < int(H1_CONFIG["provider_bars_minimum"]):
             raise H1FeedError("Provider B history buffer requires at least 250 completed H1 bars")
         return result
 
@@ -196,7 +203,7 @@ def load_verified_h1(api_key=None, state_path="state/h1_validation.json",
                      now=None, integration=False, biquote_m5=None):
     """Single production entry point: provider outage or validation breach blocks arming."""
     current = now or datetime.now(UTC)
-    massive_rows = fetch_massive_h1(api_key, current, minimum_bars=250)
+    massive_rows = fetch_massive_h1(api_key, current, minimum_bars=int(H1_CONFIG["provider_bars_minimum"]))
     overlap_rows = biquote_m5 if biquote_m5 is not None else get_candles(
         "EUR/USD", "M5", 288, completed_only=True, now=current)
     validator = DailyH1Validator(state_path)
