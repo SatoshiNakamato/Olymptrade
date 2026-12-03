@@ -63,6 +63,23 @@ class LiquiditySweepTests(unittest.TestCase):
         self.assertEqual(session_block(winter_blackout)["name"], "NY_BLACKOUT")
         self.assertEqual(session_block(summer)["name"], "NEW_YORK")
 
+
+    def test_dst_desynchronization_uses_us_clock_independently(self):
+        # 2026-03-09: US DST has begun, UK DST has not.
+        march = datetime(2026, 3, 9, 11, 30, tzinfo=UTC)
+        self.assertEqual(session_block(march)["name"], "NEW_YORK")
+        # 2026-10-26: UK has returned to winter time, US remains on DST.
+        october = datetime(2026, 10, 26, 11, 30, tzinfo=UTC)
+        self.assertEqual(session_block(october)["name"], "NEW_YORK")
+
+    def test_new_york_blackout_boundaries_are_start_inclusive_end_exclusive(self):
+        start = datetime(2026, 1, 15, 12, 15, tzinfo=UTC)  # 08:15 NY
+        end = datetime(2026, 1, 15, 12, 45, tzinfo=UTC)    # 08:45 NY
+        inside = datetime(2026, 1, 15, 12, 30, tzinfo=UTC)
+        self.assertEqual(session_block(start)["name"], "NY_BLACKOUT")
+        self.assertEqual(session_block(inside)["name"], "NY_BLACKOUT")
+        self.assertEqual(session_block(end)["name"], "NEW_YORK")
+
     def test_miss_releases_without_daily_lock_placed_locks(self):
         state = apply_miss({"daily_lock": False}, "PDH", "LONDON")
         self.assertFalse(state["daily_lock"])
