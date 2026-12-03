@@ -10,7 +10,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .liquidity_sweep import PIP, MIN_SWEEP_PIPS, session_block, expiry_plan
+from .liquidity_sweep import PIP, MIN_SWEEP_PIPS, MAX_SPREAD_PIPS, sweep, expiry_plan
 
 UTC = timezone.utc
 VALID_STATES = {"IDLE", "ARMED", "SWEPT", "CONFIRMED", "FIRED", "DONE"}
@@ -112,11 +112,13 @@ def reset_for_block(state, block):
 
 
 def arm_level(state, level, block, now, arm_minutes=90, candles_in_block=None,
-              opposite_level=None, opposite_side=None):
+              opposite_level=None, opposite_side=None, spread_pips=None):
     state = reset_for_block(state, block)
     now = as_utc(now)
     if not arm_window_open(now, block, arm_minutes):
         return state, "ARM_WINDOW_CLOSED"
+    if spread_pips is None or float(spread_pips) >= MAX_SPREAD_PIPS:
+        return state, "ARM_SPREAD_GATE"
     if state.get("daily_lock") or int(state.get("trades_today", 0)) >= 1:
         return state, "DAILY_LOCK"
     until = state.get("stand_down_until")
@@ -154,8 +156,8 @@ def mark_swept(state, candle, level, block, now, candles_in_block):
     ) if level.get("opposite_low") is not None and level.get("opposite_high") is not None else False:
         state["state"] = "IDLE"
         return state, "BLOCK_DEAD_BOTH_EXTREMES_SWEPT"
-    if not wick_crossed_level(candle, level["level"], level["side"]):
-        return state, "NO_SWEEP"
+    if not sweep(candle, float(level["level"]), level["side"]):
+        return state, "NO_QUALIFYING_SWEEP"
     state["state"] = "SWEPT"
     state["sweep_bar_time"] = as_utc(candle["datetime"]).isoformat()
     return state, "GET_READY"
@@ -177,6 +179,10 @@ def fire_signal(state, signal, now):
     state = normalize_state(state)
     if state["state"] != "CONFIRMED":
         return state, "NOT_CONFIRMED"
+    spread = signal.get("spread_pips")
+    if spread is None or float(spread) >= MAX_SPREAD_PIPS:
+        state.update({"state": "IDLE", "active_fire": None})
+        return state, "FIRE_SPREAD_GATE"
     state["state"] = "FIRED"
     state["active_fire"] = deepcopy(signal)
     state["fire_sent_at"] = as_utc(now).isoformat()
