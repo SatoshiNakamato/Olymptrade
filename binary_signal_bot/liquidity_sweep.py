@@ -14,22 +14,32 @@ from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from statistics import fmean
 from zoneinfo import ZoneInfo
+from .strategy_config import CONFIG
 
 UTC = timezone.utc
 IST = ZoneInfo("Asia/Kolkata")
 LONDON = ZoneInfo("Europe/London")
 NEW_YORK = ZoneInfo("America/New_York")
-PIP = 0.0001
+PIP = float(CONFIG["pip"])
 STRATEGY_NAME = "EURUSD_LIQUIDITY_SWEEP_V1"
-TARGET_SECONDS = 600
-ENTRY_GREEN_SECONDS = 60
-ENTRY_HARD_SECONDS = 90
-MAX_SPREAD_PIPS = 1.2
-MAX_LEVEL_DISTANCE_PIPS = 25.0
-MIN_SWEEP_PIPS = 1.0
-MIN_SWEEP_BODY_PIPS = 2.0
-MIN_ENGULF_BODY_PIPS = 3.0
-MIN_ENGULF_BODY_RATIO = 0.50
+TARGET_SECONDS = int(CONFIG["expiry"]["target_seconds"])
+ENTRY_GREEN_SECONDS = int(CONFIG["entry_validity"]["green_seconds"])
+ENTRY_HARD_SECONDS = int(CONFIG["entry_validity"]["hard_cut_seconds"])
+MAX_SPREAD_PIPS = float(CONFIG["prices"]["max_spread_pips"])
+MAX_SLIPPAGE_PIPS = float(CONFIG["prices"]["max_slippage_pips"])
+MAX_LEVEL_DISTANCE_PIPS = float(CONFIG["levels"]["maximum_distance_pips"])
+MIN_SWEEP_PIPS = float(CONFIG["sweep"]["minimum_wick_pips"])
+MIN_SWEEP_BODY_PIPS = float(CONFIG["sweep"]["minimum_body_pips"])
+MIN_CLOSE_REENTRY_FRACTION = float(CONFIG["sweep"]["minimum_close_reentry_fraction"])
+MIN_ENGULF_BODY_PIPS = float(CONFIG["engulf"]["minimum_confirmation_body_pips"])
+MIN_ENGULF_BODY_RATIO = float(CONFIG["engulf"]["minimum_body_range_fraction"])
+ATR_PERIOD = int(CONFIG["atr"]["period"])
+ATR_SMA_PERIOD = int(CONFIG["atr"]["sma_period"])
+EMA_FAST = int(CONFIG["h1_bias"]["ema_fast"])
+EMA_SLOW = int(CONFIG["h1_bias"]["ema_slow"])
+MIN_EMA_SEPARATION_PIPS = float(CONFIG["h1_bias"]["minimum_separation_pips"])
+COMPRESSION_ADR_FRACTION = float(CONFIG["compression"]["adr_fraction"])
+MIN_COMPRESSION_BARS = int(CONFIG["compression"]["minimum_closed_m5_bars"])
 
 
 def _aware(dt: datetime) -> datetime:
@@ -108,7 +118,7 @@ def compression_range(m5, now, summer=None):
         return None
     rows = [r for r in _closed(m5, 5, now)
             if start <= _aware(r["datetime"]).astimezone(IST) < end]
-    return _range_of(rows) if len(rows) >= 10 else None
+    return _range_of(rows) if len(rows) >= MIN_COMPRESSION_BARS else None
 
 
 def asian_range(m5, now=None):
@@ -132,18 +142,22 @@ def session_block(now):
     now = _aware(now)
     uk = now.astimezone(LONDON)
     ny = now.astimezone(NEW_YORK)
-    uk_start = time(7, 0)  # 11:30 IST in summer; 12:30 IST in winter
-    uk_end = time(10, 0)  # 14:30 IST in summer; 15:30 IST in winter
+    uk_cfg = CONFIG["sessions"]["london"]
+    uk_start = time.fromisoformat(uk_cfg["start"])
+    uk_end = time.fromisoformat(uk_cfg["end"])
     if uk.weekday() < 5 and uk_start <= uk.time().replace(tzinfo=None) < uk_end:
         return {"name": "LONDON", "start": uk.replace(hour=uk_start.hour, minute=uk_start.minute,
                 second=0, microsecond=0), "end": uk.replace(hour=uk_end.hour, minute=uk_end.minute,
                 second=0, microsecond=0)}
-    ny_start = time(7, 30)  # 17:00 IST in US summer; 18:00 IST in US winter
-    ny_end = time(10, 0)  # 19:30 IST in US summer; 20:30 IST in US winter
+    ny_cfg = CONFIG["sessions"]["new_york"]
+    ny_start = time.fromisoformat(ny_cfg["start"])
+    ny_end = time.fromisoformat(ny_cfg["end"])
     if ny.weekday() < 5 and ny_start <= ny.time().replace(tzinfo=None) < ny_end:
         # Blackout is first 15m after NY start? The specified blackout is middle 30m.
-        blackout_start = (datetime.combine(ny.date(), ny_start) + timedelta(minutes=45)).time()
-        blackout_end = (datetime.combine(ny.date(), ny_start) + timedelta(minutes=75)).time()
+        blackout_start = (datetime.combine(ny.date(), ny_start)
+                          + timedelta(minutes=int(ny_cfg["blackout_start_minutes"]))).time()
+        blackout_end = (datetime.combine(ny.date(), ny_start)
+                        + timedelta(minutes=int(ny_cfg["blackout_end_minutes"]))).time()
         if blackout_start <= ny.time().replace(tzinfo=None) < blackout_end:
             return {"name": "NY_BLACKOUT", "start": None, "end": None}
         return {"name": "NEW_YORK", "start": ny.replace(hour=ny_start.hour, minute=ny_start.minute,
@@ -155,7 +169,7 @@ def session_block(now):
 
 def atr14_filter(m5):
     """Require latest ATR(14) >= its 20-value SMA; closed M5 candles only."""
-    if len(m5) < 35:
+    if len(m5) < ATR_PERIOD + ATR_SMA_PERIOD:
         return False, None, None
     true_ranges = []
     previous_close = float(m5[0]["close"])
@@ -164,11 +178,11 @@ def atr14_filter(m5):
         true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
         previous_close = float(row["close"])
     atrs = []
-    for i in range(13, len(true_ranges)):
-        atrs.append(fmean(true_ranges[i - 13:i + 1]))
-    if len(atrs) < 20:
+    for i in range(ATR_PERIOD - 1, len(true_ranges)):
+        atrs.append(fmean(true_ranges[i - ATR_PERIOD + 1:i + 1]))
+    if len(atrs) < ATR_SMA_PERIOD:
         return False, None, None
-    baseline = fmean(atrs[-20:])
+    baseline = fmean(atrs[-ATR_SMA_PERIOD:])
     latest = atrs[-1]
     return latest >= baseline, latest, baseline
 
@@ -190,13 +204,13 @@ def compression_gate(m5, d1, now):
         if comp is None:
             return False, None, adr
         rng = (comp["high"] - comp["low"]) / PIP
-    return rng <= 0.35 * adr, rng, adr
+    return rng <= COMPRESSION_ADR_FRACTION * adr, rng, adr
 
 def h1_bias(h1, now=None):
     """H1 EMA50/EMA200 separation >=3 pips; price must be on correct side."""
     rows = _closed(h1, 60, now or datetime.now(UTC))
     closes = [float(x["close"]) for x in rows]
-    if len(closes) < 200:
+    if len(closes) < EMA_SLOW:
         return "UNKNOWN"
     def ema(values, period):
         alpha = 2.0 / (period + 1)
@@ -204,9 +218,9 @@ def h1_bias(h1, now=None):
         for item in values[1:]:
             value = alpha * item + (1 - alpha) * value
         return value
-    e50, e200 = ema(closes, 50), ema(closes, 200)
+    e50, e200 = ema(closes, EMA_FAST), ema(closes, EMA_SLOW)
     gap = abs(e50 - e200) / PIP
-    if gap < 3:
+    if gap < MIN_EMA_SEPARATION_PIPS:
         return "FLAT"
     if e50 > e200 and closes[-1] > e50:
         return "CALL"
@@ -223,7 +237,7 @@ def sweep(candle, level, side):
     if side == "LOW":
         penetration = level - float(candle["low"])
         return (penetration >= MIN_SWEEP_PIPS * PIP
-                and float(candle["close"]) >= float(candle["low"]) + 0.30 * span
+                and float(candle["close"]) >= float(candle["low"]) + MIN_CLOSE_REENTRY_FRACTION * span
                 and float(candle["close"]) < level)
     penetration = float(candle["high"]) - level
     return (penetration >= MIN_SWEEP_PIPS * PIP
@@ -381,7 +395,7 @@ def evaluate(m5, h1, d1, quote, now, state=None):
         # Section 0 defines the combined slippage/spread skip. The separate
         # hard spread gate above remains mandatory at FIRE, so slippage alone
         # must not become an additional undocumented rejection gate.
-        if slippage > 2.0 and spread > MAX_SPREAD_PIPS:
+        if slippage > MAX_SLIPPAGE_PIPS and spread > MAX_SPREAD_PIPS:
             continue
         if confirm_close + timedelta(seconds=TARGET_SECONDS) > _aware(block["end"]) + timedelta(minutes=5):
             continue
