@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from binary_signal_bot.liquidity_sweep_runtime import (
-    new_state, reset_for_block, arm_window_open, wick_crossed_level,
+    new_state, reset_for_block, arm_window_open, arm_level, wick_crossed_level,
     block_sweep_history, mark_swept, mark_confirmation, fire_signal,
     miss_fire, acknowledge_placed, record_result, advance_trading_day,
     gate_bitmask,
@@ -25,6 +25,23 @@ class RuntimeStateTests(unittest.TestCase):
     def test_arm_only_first_90_minutes(self):
         self.assertTrue(arm_window_open(self.start + timedelta(minutes=89), self.block))
         self.assertFalse(arm_window_open(self.start + timedelta(minutes=90), self.block))
+
+
+    def test_arm_rejects_missing_or_wide_spread_and_prior_block_wick(self):
+        state = new_state()
+        now = self.start + timedelta(minutes=5)
+        state, reason = arm_level(state, self.level, self.block, now,
+                                  spread_pips=None, candles_in_block=[])
+        self.assertEqual(reason, "ARM_SPREAD_GATE")
+        state, reason = arm_level(state, self.level, self.block, now,
+                                  spread_pips=0.8, candles_in_block=[])
+        self.assertEqual(reason, "ARMED")
+        state = new_state()
+        prior = {"datetime": self.start + timedelta(minutes=1), "open": 1.1001,
+                 "high": 1.1002, "low": 1.0998, "close": 1.1001}
+        state, reason = arm_level(state, self.level, self.block, now,
+                                  spread_pips=0.8, candles_in_block=[prior])
+        self.assertEqual(reason, "LEVEL_ALREADY_SWEPT_THIS_BLOCK")
 
     def test_first_sweep_is_wick_only_and_block_scoped(self):
         candle = {"datetime": self.start, "open": 1.1001, "high": 1.1002,
