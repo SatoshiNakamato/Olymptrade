@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 import os
 import hmac
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
@@ -70,7 +70,9 @@ class TelegramAckTransport:
             f"Direction: {payload['direction']}",
             f"Reference price: {payload['reference_price']}",
             f"Target expiry: {payload['target_expiry_clock']} (duration calculated on ACK)",
-            "spread ok / no news / direction",
+            "spread ok",
+            "no news",
+            "direction",
         ]
         return "\n".join(lines)
 
@@ -153,6 +155,8 @@ class TelegramAckTransport:
         fire["callback_latency_seconds"] = latency
         fire["callback_ids"].append(callback_id)
         state["callback_ids"].append(callback_id)
+        logging.info("TELEGRAM_ACK_CALLBACK fire_id=%s callback_id=%s action=%s latency_seconds=%.3f",
+                     fire_id, callback_id, action.upper(), latency)
         state["callback_ids"] = state["callback_ids"][-5000:]
         if action == "ack":
             target = float(fire["payload"]["target_expiry_epoch"])
@@ -190,6 +194,7 @@ class TelegramAckTransport:
         if current.timestamp() >= hard_cut:
             fire["status"] = "MISS_TIMEOUT"
             fire["closed_at"] = current.isoformat()
+            logging.info("TELEGRAM_ACK_HARD_CUT fire_id=%s elapsed_seconds=%.3f", fire_id, elapsed)
             self._edit_original(fire, "MISS — entry window expired", {"inline_keyboard": []})
             self._write(state)
             return {"status": fire["status"]}
