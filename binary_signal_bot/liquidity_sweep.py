@@ -263,6 +263,20 @@ def choose_levels(d1, m5, now, current_price, summer=None, exclude_latest=0,
         today = [x for x in today if _aware(x["datetime"]) not in excluded]
     comp = compression_range(m5, now, summer)
     asian = asian_range(m5, now)
+    def crossed(extreme, side):
+        return any(
+            (extreme - float(c["low"]) >= MIN_SWEEP_PIPS * PIP) if side == "LOW"
+            else (float(c["high"]) - extreme >= MIN_SWEEP_PIPS * PIP)
+            for c in today
+        )
+    # If both sides of a rung were wicked by >=1 pip in this block, the
+    # entire block is dead; do not fall through to a lower-priority rung.
+    if crossed(float(prev["low"]), "LOW") and crossed(float(prev["high"]), "HIGH"):
+        return []
+    if comp and crossed(float(comp["low"]), "LOW") and crossed(float(comp["high"]), "HIGH"):
+        return []
+    if asian and crossed(float(asian["low"]), "LOW") and crossed(float(asian["high"]), "HIGH"):
+        return []
     candidates = [
         ("PRIOR_DAY", "HIGH", float(prev["high"]), "PUT"),
         ("PRIOR_DAY", "LOW", float(prev["low"]), "CALL"),
