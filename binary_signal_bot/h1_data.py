@@ -52,7 +52,7 @@ def _massive_request(api_key, start, end, timeout=12):
     if not api_key:
         raise H1FeedError("MASSIVE_API_KEY is required; H1 arming is blocked")
     url = f"{MASSIVE_ROOT}/v2/aggs/ticker/{TICKER}/range/1/hour/{start}/{end}?" + urlencode(
-        {"adjusted": "true", "sort": "asc", "limit": 5000, "apiKey": api_key})
+        {"adjusted": "true", "sort": "asc", "limit": int(H1_CONFIG["request_limit"]), "apiKey": api_key})
     request = Request(url, headers={"Accept": "application/json", "User-Agent": "EURUSD-LiquiditySweep/1.0"})
     try:
         with urlopen(request, timeout=timeout) as response:
