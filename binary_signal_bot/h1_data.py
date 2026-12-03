@@ -1,0 +1,204 @@
+"""Massive-only EUR/USD H1 bias data with strict Biquote overlap validation."""
+from __future__ import annotations
+
+import json
+import math
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from .biquote_adapter import get_candles, MarketDataError, parse_timestamp
+
+UTC = timezone.utc
+PIP = 0.0001
+MASSIVE_ROOT = "https://api.massive.com"
+TICKER = "C:EURUSD"
+
+
+class H1FeedError(RuntimeError):
+    pass
+
+
+def aggregate_biquote_m5_to_h1(m5_rows):
+    """Build closed, hour-aligned H1 buckets; empty hours are omitted, never filled."""
+    ordered = sorted(m5_rows, key=lambda row: row["datetime"])
+    buckets = {}
+    for row in ordered:
+        stamp = row["datetime"]
+        if stamp.tzinfo is None:
+            raise H1FeedError("M5 timestamps must be timezone-aware")
+        bucket = stamp.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        item = buckets.setdefault(bucket, {"datetime": bucket, "open": float(row["open"]),
+            "high": float(row["high"]), "low": float(row["low"]), "close": float(row["close"]),
+            "complete": False, "source": "BIQUOTE_M5_VALIDATION_ONLY"})
+        item["high"] = max(item["high"], float(row["high"]))
+        item["low"] = min(item["low"], float(row["low"]))
+        item["close"] = float(row["close"])
+    starts = sorted(buckets)
+    result = []
+    for index, stamp in enumerate(starts):
+        # A bucket is complete only when a later M5 bar belongs to another hour.
+        if index + 1 < len(starts):
+            buckets[stamp]["complete"] = True
+            result.append(buckets[stamp])
+    return result
+
+
+def _massive_request(api_key, start, end, timeout=12):
+    if not api_key:
+        raise H1FeedError("MASSIVE_API_KEY is required; H1 arming is blocked")
+    url = f"{MASSIVE_ROOT}/v2/aggs/ticker/{TICKER}/range/1/hour/{start}/{end}?" + urlencode(
+        {"adjusted": "true", "sort": "asc", "limit": 5000, "apiKey": api_key})
+    request = Request(url, headers={"Accept": "application/json", "User-Agent": "EURUSD-LiquiditySweep/1.0"})
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        raise H1FeedError(f"Massive H1 request failed: {type(exc).__name__}") from None
+    if not isinstance(payload, dict) or payload.get("status") not in {"OK", "DELAYED"}:
+        raise H1FeedError("Massive H1 response status is not OK")
+    return payload
+
+
+def fetch_massive_h1(api_key=None, now=None, minimum_bars=250, lookback_days=45):
+    """Fetch a reproducible full H1 series from Massive; no Biquote splicing."""
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        raise H1FeedError("now must be timezone-aware")
+    current = current.astimezone(UTC)
+    start = (current - timedelta(days=int(lookback_days))).date().isoformat()
+    end = current.date().isoformat()
+    payload = _massive_request(api_key or os.getenv("MASSIVE_API_KEY"), start, end)
+    raw = payload.get("results")
+    if not isinstance(raw, list):
+        raise H1FeedError("Massive H1 response missing results")
+    rows, seen = [], set()
+    for item in raw:
+        try:
+            stamp = datetime.fromtimestamp(int(item["t"]) / 1000, UTC)
+            values = {key: float(item[source]) for key, source in
+                      (("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"))}
+        except (KeyError, TypeError, ValueError, OverflowError):
+            raise H1FeedError("Malformed Massive H1 aggregate") from None
+        if stamp.minute or stamp.second or stamp.microsecond:
+            raise H1FeedError("Massive H1 timestamp is not hour-aligned")
+        if stamp + timedelta(hours=1) > current:
+            continue
+        if stamp in seen:
+            raise H1FeedError("Duplicate Massive H1 bucket")
+        if not all(math.isfinite(v) and v > 0 for v in values.values()):
+            raise H1FeedError("Invalid Massive H1 OHLC values")
+        if values["high"] < max(values["open"], values["close"], values["low"]) or values["low"] > min(values["open"], values["close"]):
+            raise H1FeedError("Inconsistent Massive H1 OHLC")
+        seen.add(stamp)
+        rows.append({"datetime": stamp, **values, "complete": True, "source": "MASSIVE"})
+    rows.sort(key=lambda row: row["datetime"])
+    if len(rows) < int(minimum_bars):
+        raise H1FeedError(f"Massive supplied {len(rows)} completed H1 bars; need {minimum_bars}")
+    return rows
+
+
+def compare_h1_feeds(massive_rows, biquote_m5_rows, min_overlap=20,
+                     mean_limit_pips=1.5, bucket_limit_pips=3.0):
+    """Compare high/low/close independently. Biquote overlap is validation only."""
+    check_rows = aggregate_biquote_m5_to_h1(biquote_m5_rows)
+    massive = {row["datetime"].astimezone(UTC): row for row in massive_rows}
+    aligned = []
+    for row in check_rows:
+        stamp = row["datetime"].astimezone(UTC)
+        if stamp.minute or stamp.second or stamp.microsecond:
+            raise H1FeedError("Biquote overlap bucket is not hour-aligned")
+        if stamp in massive:
+            aligned.append((massive[stamp], row))
+    if len(aligned) < int(min_overlap):
+        raise H1FeedError(f"Only {len(aligned)} aligned H1 overlap buckets; need {min_overlap}")
+    metrics = {}
+    for field in ("close", "high", "low"):
+        diffs = [abs(float(a[field]) - float(b[field])) / PIP for a, b in aligned]
+        mean_diff, maximum = sum(diffs) / len(diffs), max(diffs)
+        metrics[field] = {"mean_absolute_difference_pips": mean_diff,
+                          "maximum_bucket_difference_pips": maximum}
+        if mean_diff > float(mean_limit_pips):
+            raise H1FeedError(f"{field} cross-feed mean absolute difference {mean_diff:.4f} pips exceeds {mean_limit_pips}")
+        if maximum > float(bucket_limit_pips):
+            raise H1FeedError(f"{field} single-bucket difference {maximum:.4f} pips exceeds {bucket_limit_pips}")
+    return {"overlap_buckets": len(aligned), "metrics": metrics,
+            "validated_at": datetime.now(UTC).isoformat()}
+
+
+class DailyH1Validator:
+    """Integration + once-daily revalidation. A breach persists a human-clear lock."""
+    def __init__(self, state_path, min_overlap=20, mean_limit_pips=1.5,
+                 bucket_limit_pips=3.0):
+        self.path = Path(state_path)
+        self.min_overlap = int(min_overlap)
+        self.mean_limit_pips = float(mean_limit_pips)
+        self.bucket_limit_pips = float(bucket_limit_pips)
+
+    def _read(self):
+        try:
+            value = json.loads(self.path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def validate(self, massive_rows, biquote_m5_rows, now=None, integration=False):
+        current = now or datetime.now(UTC)
+        if current.tzinfo is None:
+            raise H1FeedError("Validation time must be timezone-aware")
+        current = current.astimezone(UTC)
+        state = self._read()
+        if state.get("suspended"):
+            raise H1FeedError("H1 feed suspended pending explicit human clearance")
+        day = current.date().isoformat()
+        if not integration and state.get("validated_day") == day:
+            return state["last_validation"]
+        try:
+            result = compare_h1_feeds(massive_rows, biquote_m5_rows, self.min_overlap,
+                                      self.mean_limit_pips, self.bucket_limit_pips)
+        except H1FeedError as exc:
+            state.update({"suspended": True, "suspension_reason": str(exc),
+                          "breach_at": current.isoformat()})
+            self._write(state)
+            raise
+        result["validated_at"] = current.isoformat()
+        state.update({"suspended": False, "validated_day": day,
+                      "last_validation": result, "last_daily_mad": result["metrics"]})
+        self._write(state)
+        return result
+
+    def require_arming(self, massive_rows, biquote_m5_rows, now=None, integration=False):
+        if len(massive_rows) < 200:
+            raise H1FeedError("H1 EMA200 requires at least 200 completed Provider B bars")
+        result = self.validate(massive_rows, biquote_m5_rows, now, integration)
+        if len(massive_rows) < 250:
+            raise H1FeedError("Provider B history buffer requires at least 250 completed H1 bars")
+        return result
+
+    def clear_suspension(self, human_reason):
+        if not isinstance(human_reason, str) or not human_reason.strip():
+            raise ValueError("A human clearance reason is required")
+        state = self._read()
+        state.update({"suspended": False, "cleared_at": datetime.now(UTC).isoformat(),
+                      "cleared_by_human_reason": human_reason.strip()})
+        self._write(state)
+
+    def _write(self, state):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_suffix(self.path.suffix + ".tmp")
+        temp.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+        temp.replace(self.path)
+
+
+def load_verified_h1(api_key=None, state_path="state/h1_validation.json",
+                     now=None, integration=False, biquote_m5=None):
+    """Single production entry point: provider outage or validation breach blocks arming."""
+    current = now or datetime.now(UTC)
+    massive_rows = fetch_massive_h1(api_key, current, minimum_bars=250)
+    overlap_rows = biquote_m5 if biquote_m5 is not None else get_candles(
+        "EUR/USD", "M5", 288, completed_only=True, now=current)
+    validator = DailyH1Validator(state_path)
+    validator.require_arming(massive_rows, overlap_rows, current, integration)
+    return massive_rows
