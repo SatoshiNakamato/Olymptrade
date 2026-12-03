@@ -130,7 +130,10 @@
       "d1_history_bars": 500,
       "quote_freshness_floor_seconds": 5,
       "quote_cadence_observation_days": 7,
-      "quote_cadence_p95_multiplier": 1.5
+      "quote_cadence_p95_multiplier": 1.5,
+      "minimum_completed_m5_bars": 240,
+      "minimum_completed_d1_bars": 25,
+      "quote_cadence_minimum_intervals": 100
     },
     "h1": {
       "provider": "MASSIVE",
@@ -143,7 +146,9 @@
       "mean_absolute_difference_max_pips": 1.5,
       "single_bucket_difference_max_pips": 3,
       "daily_revalidation": true,
-      "human_clearance_required_after_breach": true
+      "human_clearance_required_after_breach": true,
+      "lookback_days": 45,
+      "request_limit": 5000
     }
   }
 }
