@@ -45,7 +45,7 @@ class TelegramAckTransportTests(unittest.TestCase):
         self.fire()
         method, payload = self.bot.calls[0]
         self.assertEqual(method, "sendMessage")
-        self.assertIn("spread ok / no news / direction", payload["text"])
+        self.assertIn("spread ok\nno news\ndirection", payload["text"])
         self.assertEqual(len(payload["reply_markup"]["inline_keyboard"][0]), 2)
 
     def test_ack_is_single_use_edits_original_and_computes_duration(self):
