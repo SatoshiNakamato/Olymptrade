@@ -149,7 +149,14 @@
       "daily_revalidation": true,
       "human_clearance_required_after_breach": true,
       "lookback_days": 45,
-      "request_limit": 5000
+      "request_limit": 5000,
+      "mean_signed_difference_max_pips": 1,
+      "drift_window_days": 20,
+      "rolling_daily_mad_max_pips": 1,
+      "required_plan_tier": "CURRENCIES_STARTER",
+      "plan_tier_env": "MASSIVE_PLAN_TIER",
+      "aggregate_price_basis": "BID",
+      "liquidity_provider": "NOT_PUBLISHED_BY_VENDOR"
     }
   }
 }
