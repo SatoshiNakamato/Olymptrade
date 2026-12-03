@@ -27,7 +27,7 @@
 - [ ] Wire the verified-data loader into the isolated strategy runner before any ARM/FIRE path; do not alter the production scanner.
 - [ ] Feed timestamps, candle close times, D1 rollover and price precision are verified against the intended broker.
 - [ ] Resolve the written-rule conflicts listed in the PR discussion: same-day versus same-block level reuse; slippage AND spread versus the hard spread gate; ACK-time quote versus actual manual fill.
-- [ ] Choose alert platform and implement authenticated ACK/MISS interaction, repeat sound, amber escalation and 90-second/next-bar hard cut.
+- [x] Telegram ACK/MISS transport module added with idempotent callback IDs, single-use state, 120-second callback expiry, original-message edit, 15-second repeat notifications, 60-second amber escalation and 90-second/next-M5-close hard cut. It is transport logic only: the isolated runner must invoke `send_fire()`, call `tick()` on its alert loop, and route Telegram webhook updates to `handle_update()`; this wiring is not yet complete. Configure `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as deployment secrets. Synthetic tests run in CI.
 - [ ] Persist state atomically; prove daily lock and loss stand-down survive restart.
 - [ ] Verify full 3-line FIRE checklist and manual result capture.
 - [ ] Confirm daily cross-feed revalidation is invoked by the strategy runner; any divergence suspends arming until human clearance.
