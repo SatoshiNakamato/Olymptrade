@@ -73,9 +73,9 @@ def _closed(rows, interval_minutes, now):
     return out
 
 
-def adr20(d1):
+def adr20(d1, now=None):
     """Mean high-low range in pips across 20 completed days, excluding today."""
-    rows = _closed(d1, 1440, max((_aware(x["datetime"]) for x in d1), default=datetime.now(UTC)) + timedelta(days=1))
+    rows = _closed(d1, 1440, now or datetime.now(UTC))
     if len(rows) < 20:
         return None
     sample = rows[-20:]
@@ -174,12 +174,11 @@ def compression_gate(m5, d1, now):
     """Winter: 60m compression <=0.35 ADR20; summer: prior-day range <=0.35 ADR20."""
     now = _aware(now)
     summer = bool(now.astimezone(LONDON).dst())
-    adr = adr20(d1)
+    adr = adr20(d1, now)
     if adr is None or adr <= 0:
         return False, None, None
     if summer:
-        completed = _closed(d1, 1440, max((_aware(x["datetime"]) for x in d1),
-                                          default=now) + timedelta(days=1))
+        completed = _closed(d1, 1440, now)
         if not completed:
             return False, None, adr
         rng = (float(completed[-1]["high"]) - float(completed[-1]["low"])) / PIP
@@ -190,9 +189,9 @@ def compression_gate(m5, d1, now):
         rng = (comp["high"] - comp["low"]) / PIP
     return rng <= 0.35 * adr, rng, adr
 
-def h1_bias(h1):
+def h1_bias(h1, now=None):
     """H1 EMA50/EMA200 separation >=3 pips; price must be on correct side."""
-    rows = _closed(h1, 60, max((_aware(x["datetime"]) for x in h1), default=datetime.now(UTC)) + timedelta(hours=1))
+    rows = _closed(h1, 60, now or datetime.now(UTC))
     closes = [float(x["close"]) for x in rows]
     if len(closes) < 200:
         return "UNKNOWN"
@@ -325,7 +324,7 @@ def evaluate(m5, h1, d1, quote, now, state=None):
     compression_ok, compression_pips, adr = compression_gate(bars, d1, now)
     if not compression_ok:
         return {"action": "WAIT", "reason": "Compression gate failed or required range/ADR20 data is missing"}
-    bias = h1_bias(h1)
+    bias = h1_bias(h1, now)
     if bias not in {"CALL", "PUT"}:
         return {"action": "WAIT", "reason": "H1 EMA50/EMA200 bias is flat or unavailable"}
     current = (bid + ask) / 2
