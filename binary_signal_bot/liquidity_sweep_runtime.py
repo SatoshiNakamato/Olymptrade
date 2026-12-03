@@ -111,7 +111,8 @@ def reset_for_block(state, block):
     return state
 
 
-def arm_level(state, level, block, now, arm_minutes=90):
+def arm_level(state, level, block, now, arm_minutes=90, candles_in_block=None,
+              opposite_level=None, opposite_side=None):
     state = reset_for_block(state, block)
     now = as_utc(now)
     if not arm_window_open(now, block, arm_minutes):
@@ -119,8 +120,17 @@ def arm_level(state, level, block, now, arm_minutes=90):
     if state.get("daily_lock") or int(state.get("trades_today", 0)) >= 1:
         return state, "DAILY_LOCK"
     until = state.get("stand_down_until")
+    if int(state.get("stand_down_days_remaining", 0)) > 0:
+        return state, "LOSS_STAND_DOWN"
     if until and now.date() <= as_utc(until).date():
         return state, "LOSS_STAND_DOWN"
+    history = candles_in_block or []
+    if block_sweep_history(history, level["level"], level["side"], block["start"], before=now):
+        return state, "LEVEL_ALREADY_SWEPT_THIS_BLOCK"
+    if (opposite_level is not None and opposite_side is not None
+            and block_sweep_history(history, opposite_level, opposite_side,
+                                    block["start"], before=now)):
+        return state, "BLOCK_DEAD_BOTH_EXTREMES_SWEPT"
     if state["misses_in_block"] >= 2:
         return state, "BLOCK_MISS_LIMIT"
     if state["state"] not in {"IDLE"}:
@@ -186,21 +196,26 @@ def miss_fire(state, now, reason):
     return state, "MISS"
 
 
-def acknowledge_placed(state, signal, ack_time, fill_time=None):
+def acknowledge_placed(state, signal, ack_time, fill_time=None, next_bar_close=None):
     state = normalize_state(state)
     if state["state"] != "FIRED":
         return state, {"status": "REJECTED", "reason": "No active FIRE"}
-    result = expiry_plan(
-        as_utc(signal["confirmation_close"]),
-        as_utc(fill_time or ack_time),
-    )
+    confirmation = as_utc(signal["confirmation_close"])
+    placed_at = as_utc(fill_time or ack_time)
+    hard_cut = confirmation + timedelta(seconds=90)
+    if next_bar_close is not None:
+        hard_cut = min(hard_cut, as_utc(next_bar_close))
+    if placed_at >= hard_cut:
+        state, _ = miss_fire(state, ack_time, "ENTRY_VALIDITY_EXPIRED")
+        return state, {"status": "MISS", "reason": "90-second or next-bar hard cut"}
+    result = expiry_plan(confirmation, placed_at)
     if result is None:
         state, _ = miss_fire(state, ack_time, "EXPIRY_ALIGNMENT_FAILED")
         return state, {"status": "MISS", "reason": "Expiry outside +/-30 seconds"}
     trade_date = as_utc(fill_time or ack_time).date().isoformat()
     state.update({
         "state": "DONE", "daily_lock": True, "trades_today": 1,
-        "last_trade_date": trade_date, "active_fire": None,
+        "last_trade_date": trade_date, "active_fire": None, "result_recorded": False,
         "placed_record": {
             "placed_at": as_utc(fill_time or ack_time).isoformat(),
             "target_expiry": result["target_expiry"].isoformat(),
@@ -221,11 +236,14 @@ def record_result(state, result, trading_day, now=None, stand_down_days=2):
         raise ValueError("result must be WIN, LOSS or TIE")
     if not state.get("daily_lock"):
         raise ValueError("cannot record result without a placed trade")
+    if state.get("result_recorded"):
+        raise ValueError("result already recorded for this placed trade")
     if normalized == "LOSS":
         state["consecutive_losses"] = int(state.get("consecutive_losses", 0)) + 1
     elif normalized == "WIN":
         state["consecutive_losses"] = 0
     state["last_result"] = normalized
+    state["result_recorded"] = True
     if state["consecutive_losses"] >= 2:
         # Calendar days are persisted; caller supplies trading-day calendar
         # progression when advancing the lock via advance_trading_day().
