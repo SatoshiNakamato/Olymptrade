@@ -297,6 +297,8 @@ def expiry_plan(confirm_close, ack_time):
     if remaining <= 0:
         return None
     duration_seconds = int(math.floor(remaining / 60.0 + 0.5)) * 60
+    if duration_seconds <= 0:
+        return None
     actual = ack + timedelta(seconds=duration_seconds)
     if abs((actual - target).total_seconds()) > 30:
         return None
