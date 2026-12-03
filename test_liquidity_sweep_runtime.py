@@ -49,12 +49,13 @@ class RuntimeStateTests(unittest.TestCase):
         state = new_state()
         state, _ = reset_for_block(state, self.block), "RESET"
         state.update({"state": "ARMED"})
-        candle = {"datetime": self.start, "open": 1.1001, "high": 1.1002,
-                  "low": 1.0998, "close": 1.0999}
+        candle = {"datetime": self.start, "open": 1.1002, "high": 1.1002,
+                  "low": 1.0997, "close": 1.0999}
         state, _ = mark_swept(state, candle, self.level, self.block,
                               self.start + timedelta(minutes=5), [candle])
         state, _ = mark_confirmation(state, True, self.start + timedelta(minutes=10))
-        signal = {"confirmation_close": (self.start + timedelta(minutes=10)).isoformat()}
+        signal = {"confirmation_close": (self.start + timedelta(minutes=10)).isoformat(),
+                  "spread_pips": 0.8}
         state, _ = fire_signal(state, signal, self.start + timedelta(minutes=10))
         self.assertFalse(state["daily_lock"])
         placed_at = self.start + timedelta(minutes=10, seconds=30)
