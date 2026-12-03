@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from binary_signal_bot.h1_data import (
     DailyH1Validator, H1FeedError, aggregate_biquote_m5_to_h1,
-    compare_h1_feeds, fetch_massive_h1, load_verified_h1,
+    compare_h1_feeds, fetch_massive_h1, load_verified_h1, _validate_h1_continuity,
 )
 
 UTC = timezone.utc
@@ -39,6 +39,12 @@ def m5_rows(hours=24, shift=0.0):
 
 
 class H1ProviderContractTests(unittest.TestCase):
+    def test_missing_open_market_h1_bucket_fails_instead_of_hanging(self):
+        rows = massive_rows(4)
+        del rows[2]
+        with self.assertRaisesRegex(H1FeedError, "Missing Massive H1 bucket"):
+            _validate_h1_continuity(rows)
+
     def test_weekend_hours_are_skipped_not_zero_filled(self):
         friday = datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
         rows = []
