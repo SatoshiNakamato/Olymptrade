@@ -87,14 +87,16 @@ class H1ProviderContractTests(unittest.TestCase):
         now = BASE + timedelta(hours=251)
         payload = {"status": "OK", "results": [{"t": int((BASE + timedelta(hours=i)).timestamp() * 1000),
             "o": 1.1, "h": 1.101, "l": 1.099, "c": 1.1005} for i in range(250)]}
-        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
-            rows = fetch_massive_h1("test", now=now)
+        with patch.dict("os.environ", {"MASSIVE_PLAN_TIER": "CURRENCIES_STARTER"}):
+            with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
+                rows = fetch_massive_h1("test", now=now)
         self.assertTrue(all(row["datetime"].tzinfo == UTC and row["datetime"].minute == 0
                             and row["datetime"].second == 0 for row in rows))
         payload["results"][0]["t"] += 30 * 60 * 1000
-        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
-            with self.assertRaisesRegex(H1FeedError, "UTC epoch time aligned exactly"):
-                fetch_massive_h1("test", now=now)
+        with patch.dict("os.environ", {"MASSIVE_PLAN_TIER": "CURRENCIES_STARTER"}):
+            with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
+                with self.assertRaisesRegex(H1FeedError, "UTC epoch time aligned exactly"):
+                    fetch_massive_h1("test", now=now)
 
     def test_signed_bias_rejects_constant_bid_mid_offset(self):
         with self.assertRaisesRegex(H1FeedError, "signed feed bias"):
@@ -134,10 +136,10 @@ class H1ProviderContractTests(unittest.TestCase):
                             "l": price - .0002, "c": price + .00005})
         payload = {"status": "OK", "results": results}
         now = BASE + timedelta(hours=251)
-        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
-            first = fetch_massive_h1("test", now=now)
-        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
-            second = fetch_massive_h1("test", now=now)
+        with patch.dict("os.environ", {"MASSIVE_PLAN_TIER": "CURRENCIES_STARTER"}):
+            with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
+                first = fetch_massive_h1("test", now=now)
+                second = fetch_massive_h1("test", now=now)
         self.assertEqual(first, second)
         from binary_signal_bot.liquidity_sweep import h1_bias
         self.assertEqual(h1_bias(first, now), h1_bias(second, now))
