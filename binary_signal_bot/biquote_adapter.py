@@ -9,6 +9,10 @@ from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from .strategy_config import CONFIG
+
+BIQUOTE_CONFIG = CONFIG["data_sources"]["biquote"]
+
 API_ROOT = "https://biquote.io/api"
 SYMBOL = "EURUSD"
 
@@ -54,7 +58,7 @@ def get_quotes(now=None, max_age_seconds=None, cadence_recorder=None):
     if current.tzinfo is None:
         raise MarketDataError("now must be timezone-aware")
     age = (current.astimezone(timezone.utc) - server_ts).total_seconds()
-    threshold = float(max_age_seconds) if max_age_seconds is not None else 5.0
+    threshold = float(max_age_seconds) if max_age_seconds is not None else float(BIQUOTE_CONFIG["quote_freshness_floor_seconds"])
     if cadence_recorder is not None:
         threshold = cadence_recorder.record(server_ts)
     if not (math.isfinite(bid) and math.isfinite(ask) and bid > 0 and ask >= bid):
@@ -107,7 +111,7 @@ def get_candles(pair="EUR/USD", tf="M5", count=288, completed_only=True, now=Non
         rows.append({"datetime": stamp, "open": values["o"], "high": values["h"],
                      "low": values["l"], "close": values["c"], "complete": complete})
     rows.sort(key=lambda row: row["datetime"])
-    minimum = 240 if tf == "M5" else 25
+    minimum = int(BIQUOTE_CONFIG["minimum_completed_m5_bars"] if tf == "M5" else BIQUOTE_CONFIG["minimum_completed_d1_bars"])
     if len(rows) < minimum:
         raise MarketDataError(f"Biquote {tf} depth short: need at least {minimum} completed bars, received {len(rows)}")
     return rows[-int(count):]
@@ -115,13 +119,13 @@ def get_candles(pair="EUR/USD", tf="M5", count=288, completed_only=True, now=Non
 
 class QuoteCadenceRecorder:
     """Persist quote update intervals; derive the seven-day p95 threshold."""
-    def __init__(self, path, observation_days=7, minimum_intervals=100,
-                 floor_seconds=5.0, multiplier=1.5):
+    def __init__(self, path, observation_days=None, minimum_intervals=None,
+                 floor_seconds=None, multiplier=None):
         self.path = Path(path)
-        self.observation_days = int(observation_days)
-        self.minimum_intervals = int(minimum_intervals)
-        self.floor_seconds = float(floor_seconds)
-        self.multiplier = float(multiplier)
+        self.observation_days = int(observation_days if observation_days is not None else BIQUOTE_CONFIG["quote_cadence_observation_days"])
+        self.minimum_intervals = int(minimum_intervals if minimum_intervals is not None else BIQUOTE_CONFIG["quote_cadence_minimum_intervals"])
+        self.floor_seconds = float(floor_seconds if floor_seconds is not None else BIQUOTE_CONFIG["quote_freshness_floor_seconds"])
+        self.multiplier = float(multiplier if multiplier is not None else BIQUOTE_CONFIG["quote_cadence_p95_multiplier"])
 
     def record(self, server_ts):
         stamp = parse_timestamp(server_ts)
