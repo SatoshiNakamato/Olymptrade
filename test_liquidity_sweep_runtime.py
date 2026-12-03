@@ -77,6 +77,9 @@ class RuntimeStateTests(unittest.TestCase):
         state = new_state()
         state.update({"daily_lock": True, "last_trade_date": "2026-12-03"})
         state = record_result(state, "LOSS", "2026-12-03")
+        # A second loss must belong to a second placed trade, not a duplicate result.
+        state.update({"daily_lock": True, "result_recorded": False,
+                      "last_trade_date": "2026-12-04"})
         state = record_result(state, "LOSS", "2026-12-04")
         self.assertEqual(state["stand_down_days_remaining"], 2)
         state = advance_trading_day(state, "2026-12-05")
