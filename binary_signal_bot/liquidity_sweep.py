@@ -1,0 +1,376 @@
+"""Primary EUR/USD liquidity-sweep binary strategy.
+
+Pure, deterministic strategy/risk logic. This module never places broker orders.
+All market inputs must be completed candles and a live bid/ask snapshot supplied
+by a separately configured data adapter. Missing quotes fail closed.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import os
+from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
+from statistics import fmean
+from zoneinfo import ZoneInfo
+
+UTC = timezone.utc
+IST = ZoneInfo("Asia/Kolkata")
+LONDON = ZoneInfo("Europe/London")
+NEW_YORK = ZoneInfo("America/New_York")
+PIP = 0.0001
+STRATEGY_NAME = "EURUSD_LIQUIDITY_SWEEP_V1"
+TARGET_SECONDS = 600
+ENTRY_GREEN_SECONDS = 60
+ENTRY_HARD_SECONDS = 90
+MAX_SPREAD_PIPS = 1.2
+MAX_LEVEL_DISTANCE_PIPS = 25.0
+MIN_SWEEP_PIPS = 1.0
+MIN_SWEEP_BODY_PIPS = 2.0
+MIN_ENGULF_BODY_PIPS = 3.0
+MIN_ENGULF_BODY_RATIO = 0.50
+
+
+def _aware(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _body(c):
+    return abs(float(c["close"]) - float(c["open"]))
+
+
+def _range(c):
+    return max(0.0, float(c["high"]) - float(c["low"]))
+
+
+def _bull(c):
+    return float(c["close"]) > float(c["open"])
+
+
+def _bear(c):
+    return float(c["close"]) < float(c["open"])
+
+
+def _validate_candle(c):
+    vals = [float(c[k]) for k in ("open", "high", "low", "close")]
+    return (all(math.isfinite(v) and v > 0 for v in vals)
+            and vals[2] <= min(vals[0], vals[3])
+            and vals[1] >= max(vals[0], vals[3]))
+
+
+def _closed(rows, interval_minutes, now):
+    now = _aware(now)
+    out = []
+    for row in sorted(rows, key=lambda x: _aware(x["datetime"])):
+        if not _validate_candle(row):
+            continue
+        stamp = _aware(row["datetime"])
+        if stamp + timedelta(minutes=interval_minutes) <= now:
+            out.append(row)
+    return out
+
+
+def adr20(d1):
+    """Mean high-low range in pips across 20 completed days, excluding today."""
+    rows = _closed(d1, 1440, datetime.now(UTC))
+    if len(rows) < 21:
+        return None
+    sample = rows[-21:-1]
+    return fmean((float(x["high"]) - float(x["low"])) / PIP for x in sample)
+
+
+def _today_rows(m5, now):
+    local_day = _aware(now).astimezone(IST).date()
+    return [r for r in m5 if _aware(r["datetime"]).astimezone(IST).date() == local_day]
+
+
+def _range_of(rows):
+    if not rows:
+        return None
+    return {"high": max(float(x["high"]) for x in rows),
+            "low": min(float(x["low"]) for x in rows)}
+
+
+def compression_range(m5, now, summer=None):
+    """Winter IST 11:30-12:29; summer uses prior-day range via caller."""
+    local = _aware(now).astimezone(IST)
+    if summer is None:
+        # London clock determines UK summer; this preserves independent DST handling.
+        summer = bool(_aware(now).astimezone(LONDON).dst())
+    if summer:
+        return None
+    start = local.replace(hour=11, minute=30, second=0, microsecond=0)
+    end = local.replace(hour=12, minute=30, second=0, microsecond=0)
+    rows = [r for r in m5 if start <= _aware(r["datetime"]).astimezone(IST) < end
+            and _aware(r["datetime"]) + timedelta(minutes=5) <= _aware(now)]
+    return _range_of(rows) if len(rows) >= 10 else None
+
+
+def asian_range(m5):
+    """00:00-07:00 Europe/London, calculated from a 24h feed."""
+    rows = []
+    for r in m5:
+        local = _aware(r["datetime"]).astimezone(LONDON)
+        if local.hour < 7:
+            rows.append(r)
+    if not rows:
+        return None
+    # Only the most recent London calendar date is relevant.
+    day = _aware(rows[-1]["datetime"]).astimezone(LONDON).date()
+    return _range_of([r for r in rows
+                      if _aware(r["datetime"]).astimezone(LONDON).date() == day])
+
+
+def session_block(now):
+    """Return London/NY block using each jurisdiction's own DST calendar."""
+    now = _aware(now)
+    uk = now.astimezone(LONDON)
+    ny = now.astimezone(NEW_YORK)
+    uk_start = time(7, 30) if uk.dst() else time(8, 30)  # 11:30/12:30 IST
+    uk_end = time(10, 30) if uk.dst() else time(11, 30)
+    if uk.weekday() < 5 and uk_start <= uk.time().replace(tzinfo=None) < uk_end:
+        return {"name": "LONDON", "start": uk.replace(hour=uk_start.hour, minute=uk_start.minute,
+                second=0, microsecond=0), "end": uk.replace(hour=uk_end.hour, minute=uk_end.minute,
+                second=0, microsecond=0)}
+    ny_start = time(8, 0) if ny.dst() else time(9, 0)  # 17:00/18:00 IST
+    ny_end = time(10, 30) if ny.dst() else time(11, 30)
+    if ny.weekday() < 5 and ny_start <= ny.time().replace(tzinfo=None) < ny_end:
+        # Blackout is first 15m after NY start? The specified blackout is middle 30m.
+        blackout_start = (datetime.combine(ny.date(), ny_start) + timedelta(minutes=45)).time()
+        blackout_end = (datetime.combine(ny.date(), ny_start) + timedelta(minutes=75)).time()
+        if blackout_start <= ny.time().replace(tzinfo=None) < blackout_end:
+            return {"name": "NY_BLACKOUT", "start": None, "end": None}
+        return {"name": "NEW_YORK", "start": ny.replace(hour=ny_start.hour, minute=ny_start.minute,
+                second=0, microsecond=0), "end": ny.replace(hour=ny_end.hour, minute=ny_end.minute,
+                second=0, microsecond=0)}
+    return None
+
+
+def h1_bias(h1):
+    """H1 EMA50/EMA200 separation >=3 pips; price must be on correct side."""
+    rows = _closed(h1, 60, datetime.now(UTC))
+    closes = [float(x["close"]) for x in rows]
+    if len(closes) < 200:
+        return "UNKNOWN"
+    def ema(values, period):
+        alpha = 2.0 / (period + 1)
+        value = values[0]
+        for item in values[1:]:
+            value = alpha * item + (1 - alpha) * value
+        return value
+    e50, e200 = ema(closes, 50), ema(closes, 200)
+    gap = abs(e50 - e200) / PIP
+    if gap < 3:
+        return "FLAT"
+    if e50 > e200 and closes[-1] > e50:
+        return "CALL"
+    if e50 < e200 and closes[-1] < e50:
+        return "PUT"
+    return "FLAT"
+
+
+def sweep(candle, level, side):
+    """A sweep must wick >=1 pip through, close back inside by >=30%, body >=2 pips."""
+    span = _range(candle)
+    if span <= 0 or _body(candle) < MIN_SWEEP_BODY_PIPS * PIP:
+        return False
+    if side == "LOW":
+        penetration = level - float(candle["low"])
+        return (penetration >= MIN_SWEEP_PIPS * PIP
+                and float(candle["close"]) >= float(candle["low"]) + 0.30 * span
+                and float(candle["close"]) < level)
+    penetration = float(candle["high"]) - level
+    return (penetration >= MIN_SWEEP_PIPS * PIP
+            and float(candle["close"]) <= float(candle["high"]) - 0.30 * span
+            and float(candle["close"]) > level)
+
+
+def engulfing(sweep_candle, confirm_candle, direction):
+    """Strict body engulfing; equality at either boundary is accepted."""
+    span = _range(confirm_candle)
+    body = _body(confirm_candle)
+    if span <= 0 or body < MIN_ENGULF_BODY_PIPS * PIP or body < MIN_ENGULF_BODY_RATIO * span:
+        return False
+    if direction == "CALL":
+        return (_bear(sweep_candle) and _bull(confirm_candle)
+                and float(confirm_candle["open"]) <= float(sweep_candle["close"])
+                and float(confirm_candle["close"]) >= float(sweep_candle["open"]))
+    return (_bull(sweep_candle) and _bear(confirm_candle)
+            and float(confirm_candle["open"]) >= float(sweep_candle["close"])
+            and float(confirm_candle["close"]) <= float(sweep_candle["open"]))
+
+
+def choose_levels(d1, m5, now, current_price, summer=None):
+    """Priority: previous-day extreme, compression, Asian extreme."""
+    d1c = _closed(d1, 1440, now)
+    if not d1c:
+        return []
+    prev = d1c[-1]
+    today = _today_rows(m5, now)
+    comp = compression_range(m5, now, summer)
+    asian = asian_range(m5)
+    candidates = [
+        ("PRIOR_DAY", "HIGH", float(prev["high"]), "PUT"),
+        ("PRIOR_DAY", "LOW", float(prev["low"]), "CALL"),
+    ]
+    if comp:
+        candidates += [("COMPRESSION", "HIGH", comp["high"], "PUT"),
+                       ("COMPRESSION", "LOW", comp["low"], "CALL")]
+    if asian:
+        candidates += [("ASIAN", "HIGH", asian["high"], "PUT"),
+                       ("ASIAN", "LOW", asian["low"], "CALL")]
+    valid = []
+    for rung, side, level, direction in candidates:
+        if abs(current_price - level) / PIP > MAX_LEVEL_DISTANCE_PIPS:
+            continue
+        already_swept = any(sweep(c, level, side) for c in today)
+        if not already_swept:
+            valid.append({"rung": rung, "side": side, "level": level,
+                          "direction": direction})
+    return valid
+
+
+def expiry_plan(confirm_close, ack_time):
+    target = _aware(confirm_close) + timedelta(seconds=TARGET_SECONDS)
+    ack = _aware(ack_time)
+    remaining = (target - ack).total_seconds()
+    if remaining <= 0:
+        return None
+    duration_seconds = int(math.floor(remaining / 60.0 + 0.5)) * 60
+    actual = ack + timedelta(seconds=duration_seconds)
+    if abs((actual - target).total_seconds()) > 30:
+        return None
+    return {"target_expiry": target, "duration_seconds": duration_seconds,
+            "actual_expiry": actual}
+
+
+def entry_validity(confirm_close, now, next_bar_close=None):
+    age = (_aware(now) - _aware(confirm_close)).total_seconds()
+    hard_cut = ENTRY_HARD_SECONDS
+    if next_bar_close is not None:
+        hard_cut = min(hard_cut, (_aware(next_bar_close) - _aware(confirm_close)).total_seconds())
+    if age < 0 or age >= hard_cut:
+        return "MISS"
+    return "GREEN" if age <= ENTRY_GREEN_SECONDS else "AMBER"
+
+
+def evaluate(m5, h1, d1, quote, now, state=None):
+    """Evaluate only the newest two closed M5 bars; return WAIT or a FIRE candidate."""
+    state = state if isinstance(state, dict) else {}
+    now = _aware(now)
+    bars = _closed(m5, 5, now)
+    if len(bars) < 2:
+        return {"action": "WAIT", "reason": "Need two completed M5 candles"}
+    if not isinstance(quote, dict) or not all(k in quote for k in ("bid", "ask")):
+        return {"action": "WAIT", "reason": "Live bid/ask quote unavailable; fail closed"}
+    bid, ask = float(quote["bid"]), float(quote["ask"])
+    if not all(math.isfinite(x) and x > 0 for x in (bid, ask)) or ask < bid:
+        return {"action": "WAIT", "reason": "Invalid bid/ask quote"}
+    spread = (ask - bid) / PIP
+    if spread >= MAX_SPREAD_PIPS:
+        return {"action": "WAIT", "reason": f"Spread {spread:.2f} pips is not below 1.2"}
+    block = session_block(now)
+    if not block or block["name"] == "NY_BLACKOUT":
+        return {"action": "WAIT", "reason": "Outside session or inside NY blackout"}
+    bias = h1_bias(h1)
+    if bias not in {"CALL", "PUT"}:
+        return {"action": "WAIT", "reason": "H1 EMA50/EMA200 bias is flat or unavailable"}
+    current = (bid + ask) / 2
+    levels = choose_levels(d1, bars, now, current)
+    levels = [x for x in levels if x["direction"] == bias]
+    if not levels:
+        return {"action": "WAIT", "reason": "No valid unswept level within 25 pips in H1 bias"}
+    # The latest bar is the confirmation; preceding bar must be a qualifying sweep.
+    sweep_bar, confirm_bar = bars[-2], bars[-1]
+    for level in levels:
+        if not sweep(sweep_bar, level["level"], level["side"]):
+            continue
+        if not engulfing(sweep_bar, confirm_bar, level["direction"]):
+            continue
+        confirm_close = _aware(confirm_bar["datetime"]) + timedelta(minutes=5)
+        validity = entry_validity(confirm_close, now, confirm_close + timedelta(minutes=5))
+        if validity == "MISS":
+            continue
+        fill = ask if bias == "CALL" else bid
+        slippage = abs(fill - float(confirm_bar["close"])) / PIP
+        if slippage > 2.0:
+            continue
+        if confirm_close + timedelta(seconds=TARGET_SECONDS) > _aware(block["end"]) + timedelta(minutes=5):
+            continue
+        return {"action": bias, "symbol": "EUR/USD", "strategy": STRATEGY_NAME,
+                "alert_type": "FIRE", "rung": level["rung"], "level": level["level"],
+                "reference_price": float(confirm_bar["close"]), "fill_price": fill,
+                "spread_pips": spread, "slippage_pips": slippage,
+                "confirmation_close": confirm_close.isoformat(),
+                "target_expiry": (confirm_close + timedelta(seconds=TARGET_SECONDS)).isoformat(),
+                "entry_status": validity, "block": block["name"],
+                "reason": "Closed M5 sweep followed by strict engulfing confirmation"}
+    return {"action": "WAIT", "reason": "No complete sweep-and-engulf trigger"}
+
+
+def acknowledge_fire(signal_data, ack_time, fill_time=None):
+    """ACK means user confirms an actual placement; fill_time defaults to ACK."""
+    placed_at = _aware(fill_time or ack_time)
+    confirm = datetime.fromisoformat(signal_data["confirmation_close"])
+    plan = expiry_plan(confirm, placed_at)
+    if not plan:
+        return {"status": "MISS", "reason": "Expiry cannot align within +/-30 seconds"}
+    return {"status": "PLACED", "placed_at": placed_at.isoformat(), **{
+        k: v.isoformat() if isinstance(v, datetime) else v for k, v in plan.items()}}
+
+
+def apply_miss(state, level_key, block_key):
+    state = dict(state or {})
+    state["last_miss"] = {"level_key": level_key, "block_key": block_key}
+    state["daily_lock"] = False
+    state["state"] = "IDLE"
+    return state
+
+
+def apply_placed(state, trade_date, placed_record):
+    state = dict(state or {})
+    state["daily_lock"] = True
+    state["trade_date"] = str(trade_date)
+    state["placed_trade"] = placed_record
+    state["state"] = "DONE"
+    return state
+
+
+def append_journal(path, record):
+    """Append one CSV journal record; create a stable header on first write."""
+    fields = ["timestamp", "block", "rung", "bias", "level", "gate_bitmask",
+              "state", "spread", "atr", "adr_percent", "alert_type", "direction",
+              "reference_price", "fill_price", "slippage", "target_expiry",
+              "computed_duration", "actual_expiry", "ack_miss", "result", "payout_percent",
+              "rejection_gate"]
+    file = Path(path)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    new_file = not file.exists()
+    with file.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        if new_file:
+            writer.writeheader()
+        writer.writerow({key: record.get(key, "") for key in fields})
+
+
+def load_state(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(path, state):
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(state, handle, default=str, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
