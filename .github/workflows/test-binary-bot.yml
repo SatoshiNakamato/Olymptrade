@@ -7,6 +7,7 @@ on:
       - "binary_signal_bot/**"
       - "test_binary_signal_bot.py"
       - "test_eurusd_data_integrity.py"
+      - "test_h1_data.py"
       - ".github/workflows/test-binary-bot.yml"
   push:
     branches: [main, feature/candlestick-binary-only]
@@ -14,6 +15,7 @@ on:
       - "binary_signal_bot/**"
       - "test_binary_signal_bot.py"
       - "test_eurusd_data_integrity.py"
+      - "test_h1_data.py"
 
 jobs:
   test:
@@ -26,4 +28,4 @@ jobs:
       - name: Compile
         run: python -m compileall -q binary_signal_bot
       - name: Run binary bot tests
-        run: python -m unittest -v test_binary_signal_bot.py test_eurusd_data_integrity.py
+        run: python -m unittest -v test_binary_signal_bot.py test_eurusd_data_integrity.py test_h1_data.py
