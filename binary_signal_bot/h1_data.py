@@ -99,12 +99,17 @@ def fetch_massive_h1(api_key=None, now=None, minimum_bars=None, lookback_days=No
     start = (current - timedelta(days=int(lookback_days))).date().isoformat()
     end = current.date().isoformat()
     key = api_key or os.getenv("MASSIVE_API_KEY")
-    plan_tier = os.getenv("MASSIVE_PLAN_TIER", "UNDECLARED")
+    plan_tier = os.getenv("MASSIVE_PLAN_TIER", "UNDECLARED").strip().upper()
+    allowed_tiers = {"STARTER", "CURRENCIES_STARTER", "BUSINESS", "CURRENCIES_BUSINESS"}
     if not key:
         raise H1FeedError("MASSIVE_API_KEY is required; H1 arming is blocked")
     logging.info("MASSIVE_STARTUP_PROBE ticker=%s plan_tier=%s required_completed_bars=%s",
                  TICKER, plan_tier, minimum_bars)
+    if plan_tier not in allowed_tiers:
+        raise H1FeedError(f"Massive plan tier is missing or insufficient: plan_tier={plan_tier}; require Currencies Starter or Business")
     payload = _massive_request(key, start, end)
+    if payload.get("status") != "OK":
+        raise H1FeedError(f"Massive real-time entitlement probe failed: status={payload.get('status')} plan_tier={plan_tier}")
     raw = payload.get("results")
     if not isinstance(raw, list):
         raise H1FeedError("Massive H1 response missing results")
