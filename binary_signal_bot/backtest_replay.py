@@ -29,8 +29,9 @@ def load_ticks(path):
 
 
 def replay_candidate(candidate, ticks, latency_seconds=90, slippage_pips=0.5,
-                     pip=0.0001, payout=0.80, next_bar_close=None):
-    """Return MISS or a simulated binary outcome; no tick after hard cut can fill."""
+                     pip=0.0001, payout=0.80, next_bar_close=None,
+                     maximum_spread_pips=1.2):
+    """Replay a candidate with the 90s/next-bar hard cut and executable bid/ask."""
     confirmation = parse_time(candidate["confirmation_close"])
     hard_cut = confirmation + timedelta(seconds=latency_seconds)
     if next_bar_close is not None:
@@ -39,19 +40,37 @@ def replay_candidate(candidate, ticks, latency_seconds=90, slippage_pips=0.5,
                       if confirmation <= tick["timestamp"] < hard_cut), None)
     if fill_tick is None:
         return {"status": "MISS", "included_in_stats": False}
-    direction = candidate["direction"]
+    spread = (fill_tick["ask"] - fill_tick["bid"]) / pip
+    if spread >= maximum_spread_pips:
+        return {"status": "MISS_SPREAD", "included_in_stats": False,
+                "spread_pips": spread}
+    direction = candidate.get("direction", candidate.get("action"))
+    if direction not in {"CALL", "PUT"}:
+        return {"status": "INVALID_DIRECTION", "included_in_stats": False}
     raw_fill = fill_tick["ask"] if direction == "CALL" else fill_tick["bid"]
     fill = raw_fill + slippage_pips * pip if direction == "CALL" else raw_fill - slippage_pips * pip
     target = confirmation + timedelta(seconds=600)
-    expiry_tick = next((tick for tick in ticks if tick["timestamp"] >= target), None)
+    remaining = (target - fill_tick["timestamp"]).total_seconds()
+    duration = int((remaining + 30) // 60) * 60
+    if duration <= 0:
+        return {"status": "MISS", "included_in_stats": False}
+    actual_expiry = fill_tick["timestamp"] + timedelta(seconds=duration)
+    if abs((actual_expiry - target).total_seconds()) > 30:
+        return {"status": "MISS_EXPIRY", "included_in_stats": False}
+    expiry_tick = next((tick for tick in ticks if tick["timestamp"] >= actual_expiry), None)
     if expiry_tick is None:
         return {"status": "NO_EXPIRY_DATA", "included_in_stats": False}
     exit_price = expiry_tick["bid"] if direction == "CALL" else expiry_tick["ask"]
+    if exit_price == fill:
+        return {"status": "TIE_UNRESOLVED", "included_in_stats": False,
+                "fill_price": fill, "exit_price": exit_price}
     won = exit_price > fill if direction == "CALL" else exit_price < fill
     return {
         "status": "WIN" if won else "LOSS", "included_in_stats": True,
         "fill_time": fill_tick["timestamp"].isoformat(), "fill_price": fill,
-        "target_expiry": target.isoformat(), "actual_expiry": expiry_tick["timestamp"].isoformat(),
+        "spread_pips": spread, "target_expiry": target.isoformat(),
+        "computed_duration_seconds": duration, "actual_expiry": actual_expiry.isoformat(),
+        "observed_expiry_tick": expiry_tick["timestamp"].isoformat(),
         "exit_price": exit_price, "payout": float(payout),
         "net_return_per_unit": float(payout) if won else -1.0,
     }
