@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -84,6 +85,7 @@ def _validate_h1_continuity(rows):
         while expected < current["datetime"]:
             if _fx_market_open(expected):
                 raise H1FeedError(f"Missing Massive H1 bucket during FX market hours at {expected.isoformat()}")
+            expected += timedelta(hours=1)
 
 
 def fetch_massive_h1(api_key=None, now=None, minimum_bars=None, lookback_days=None):
@@ -96,20 +98,29 @@ def fetch_massive_h1(api_key=None, now=None, minimum_bars=None, lookback_days=No
     current = current.astimezone(UTC)
     start = (current - timedelta(days=int(lookback_days))).date().isoformat()
     end = current.date().isoformat()
-    payload = _massive_request(api_key or os.getenv("MASSIVE_API_KEY"), start, end)
+    key = api_key or os.getenv("MASSIVE_API_KEY")
+    plan_tier = os.getenv("MASSIVE_PLAN_TIER", "UNDECLARED")
+    if not key:
+        raise H1FeedError("MASSIVE_API_KEY is required; H1 arming is blocked")
+    logging.info("MASSIVE_STARTUP_PROBE ticker=%s plan_tier=%s required_completed_bars=%s",
+                 TICKER, plan_tier, minimum_bars)
+    payload = _massive_request(key, start, end)
     raw = payload.get("results")
     if not isinstance(raw, list):
         raise H1FeedError("Massive H1 response missing results")
     rows, seen = [], set()
     for item in raw:
         try:
-            stamp = datetime.fromtimestamp(int(item["t"]) / 1000, UTC)
+            raw_timestamp = item["t"]
+            if isinstance(raw_timestamp, bool) or not isinstance(raw_timestamp, (int, float)):
+                raise TypeError("timestamp must be numeric UTC epoch milliseconds")
+            stamp = datetime.fromtimestamp(float(raw_timestamp) / 1000.0, UTC)
             values = {key: float(item[source]) for key, source in
                       (("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"))}
         except (KeyError, TypeError, ValueError, OverflowError):
-            raise H1FeedError("Malformed Massive H1 aggregate") from None
-        if stamp.minute or stamp.second or stamp.microsecond:
-            raise H1FeedError("Massive H1 timestamp is not hour-aligned")
+            raise H1FeedError("Malformed Massive H1 aggregate; expected UTC epoch milliseconds") from None
+        if stamp.tzinfo != UTC or stamp.minute != 0 or stamp.second != 0 or stamp.microsecond != 0:
+            raise H1FeedError("Massive timestamp must be UTC epoch time aligned exactly to HH:00:00")
         if stamp + timedelta(hours=1) > current:
             continue
         if stamp in seen:
@@ -123,7 +134,8 @@ def fetch_massive_h1(api_key=None, now=None, minimum_bars=None, lookback_days=No
     rows.sort(key=lambda row: row["datetime"])
     _validate_h1_continuity(rows)
     if len(rows) < int(minimum_bars):
-        raise H1FeedError(f"Massive supplied {len(rows)} completed H1 bars; need {minimum_bars}")
+        raise H1FeedError(f"Massive plan/key probe failed: plan_tier={plan_tier} supplied={len(rows)} completed H1 bars; need={minimum_bars}")
+    logging.info("MASSIVE_STARTUP_PROBE_OK plan_tier=%s completed_h1_bars=%s", plan_tier, len(rows))
     return rows
 
 
@@ -145,13 +157,19 @@ def compare_h1_feeds(massive_rows, biquote_m5_rows, min_overlap=None,
     if len(aligned) < int(min_overlap):
         raise H1FeedError(f"Only {len(aligned)} aligned H1 overlap buckets; need {min_overlap}")
     metrics = {}
+    bias_limit = float(H1_CONFIG.get("mean_signed_difference_max_pips", 1.0))
     for field in ("close", "high", "low"):
-        diffs = [abs(float(a[field]) - float(b[field])) / PIP for a, b in aligned]
-        mean_diff, maximum = sum(diffs) / len(diffs), max(diffs)
-        metrics[field] = {"mean_absolute_difference_pips": mean_diff,
+        signed = [(float(a[field]) - float(b[field])) / PIP for a, b in aligned]
+        mean_signed = sum(signed) / len(signed)
+        mad = sum(abs(value) for value in signed) / len(signed)
+        maximum = max(abs(value) for value in signed)
+        metrics[field] = {"mean_signed_difference_pips": mean_signed,
+                          "mean_absolute_difference_pips": mad,
                           "maximum_bucket_difference_pips": maximum}
-        if mean_diff > float(mean_limit_pips):
-            raise H1FeedError(f"{field} cross-feed mean absolute difference {mean_diff:.4f} pips exceeds {mean_limit_pips}")
+        if abs(mean_signed) > bias_limit:
+            raise H1FeedError(f"{field} signed feed bias {mean_signed:.4f} pips exceeds {bias_limit}")
+        if mad > float(mean_limit_pips):
+            raise H1FeedError(f"{field} cross-feed MAD {mad:.4f} pips exceeds {mean_limit_pips}")
         if maximum > float(bucket_limit_pips):
             raise H1FeedError(f"{field} single-bucket difference {maximum:.4f} pips exceeds {bucket_limit_pips}")
     return {"overlap_buckets": len(aligned), "metrics": metrics,
@@ -161,11 +179,13 @@ def compare_h1_feeds(massive_rows, biquote_m5_rows, min_overlap=None,
 class DailyH1Validator:
     """Integration + once-daily revalidation. A breach persists a human-clear lock."""
     def __init__(self, state_path, min_overlap=None, mean_limit_pips=None,
-                 bucket_limit_pips=None):
+                 bucket_limit_pips=None, drift_window_days=None, drift_limit_pips=None):
         self.path = Path(state_path)
         self.min_overlap = int(min_overlap if min_overlap is not None else H1_CONFIG["overlap_minimum_buckets"])
         self.mean_limit_pips = float(mean_limit_pips if mean_limit_pips is not None else H1_CONFIG["mean_absolute_difference_max_pips"])
         self.bucket_limit_pips = float(bucket_limit_pips if bucket_limit_pips is not None else H1_CONFIG["single_bucket_difference_max_pips"])
+        self.drift_window_days = int(drift_window_days if drift_window_days is not None else H1_CONFIG.get("drift_window_days", 20))
+        self.drift_limit_pips = float(drift_limit_pips if drift_limit_pips is not None else H1_CONFIG.get("rolling_daily_mad_max_pips", 1.0))
 
     def _read(self):
         try:
@@ -194,8 +214,26 @@ class DailyH1Validator:
             self._write(state)
             raise
         result["validated_at"] = current.isoformat()
+        daily_mad = sum(result["metrics"][field]["mean_absolute_difference_pips"]
+                        for field in ("close", "high", "low")) / 3.0
+        history = state.setdefault("daily_mad_history", [])
+        history[:] = [item for item in history if item.get("day") != day]
+        history.append({"day": day, "mad_pips": daily_mad})
+        history.sort(key=lambda item: item["day"])
+        del history[:-self.drift_window_days]
+        rolling_mad = sum(float(item["mad_pips"]) for item in history) / len(history)
+        result["daily_mean_mad_pips"] = daily_mad
+        result["rolling_20_day_mean_mad_pips"] = rolling_mad
+        result["rolling_mad_days"] = len(history)
         state.update({"suspended": False, "validated_day": day,
-                      "last_validation": result, "last_daily_mad": result["metrics"]})
+                      "last_validation": result, "last_daily_mad": result["metrics"],
+                      "daily_mad_history": history})
+        if len(history) >= self.drift_window_days and rolling_mad > self.drift_limit_pips:
+            state.update({"suspended": True,
+                          "suspension_reason": f"Rolling {self.drift_window_days}-day mean MAD {rolling_mad:.4f} pips exceeds {self.drift_limit_pips:.4f}",
+                          "breach_at": current.isoformat()})
+            self._write(state)
+            raise H1FeedError(state["suspension_reason"])
         self._write(state)
         return result
 
