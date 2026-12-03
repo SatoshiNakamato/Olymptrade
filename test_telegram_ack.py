@@ -25,7 +25,8 @@ class TelegramAckTransportTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.now = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
         self.bot = FakeTelegram(self.tmp.name + "/state.json", token="synthetic",
-                                chat_id="123", clock=lambda: self.now)
+                                chat_id="123", clock=lambda: self.now,
+                                webhook_secret_token="synthetic-secret")
         self.payload = {"direction": "CALL UP", "reference_price": "1.1000",
                         "target_expiry_epoch": self.now.timestamp() + 600,
                         "target_expiry_clock": "08:10:00 UTC"}
@@ -49,24 +50,32 @@ class TelegramAckTransportTests(unittest.TestCase):
 
     def test_ack_is_single_use_edits_original_and_computes_duration(self):
         self.fire()
-        result = self.bot.handle_update(self.update("ack"), now=self.now + timedelta(seconds=12))
+        result = self.bot.handle_update(self.update("ack"), now=self.now + timedelta(seconds=12), webhook_secret="synthetic-secret")
         self.assertTrue(result["accepted"])
         self.assertEqual(result["status"], "ACK")
         self.assertEqual(result["computed_duration_seconds"], 600)
         self.assertTrue(any(name == "editMessageText" for name, _ in self.bot.calls))
-        duplicate = self.bot.handle_update(self.update("ack", "cb-2"), now=self.now + timedelta(seconds=13))
+        duplicate = self.bot.handle_update(self.update("ack", "cb-2"), now=self.now + timedelta(seconds=13), webhook_secret="synthetic-secret")
         self.assertFalse(duplicate["accepted"])
         self.assertEqual(duplicate["reason"], "already_used")
 
     def test_callback_older_than_120_seconds_is_rejected(self):
         self.fire()
-        result = self.bot.handle_update(self.update("miss"), now=self.now + timedelta(seconds=121))
+        result = self.bot.handle_update(self.update("miss"), now=self.now + timedelta(seconds=121), webhook_secret="synthetic-secret")
         self.assertFalse(result["accepted"])
         self.assertEqual(result["reason"], "callback_expired")
 
+    def test_webhook_rejects_missing_or_wrong_secret(self):
+        self.fire()
+        update = self.update("ack")
+        self.assertEqual(self.bot.handle_update(update, now=self.now)["reason"],
+                         "unauthenticated_webhook")
+        self.assertEqual(self.bot.handle_update(update, now=self.now,
+                         webhook_secret="wrong")["reason"], "unauthenticated_webhook")
+
     def test_miss_closes_alert_without_ack(self):
         self.fire()
-        result = self.bot.handle_update(self.update("miss"), now=self.now + timedelta(seconds=5))
+        result = self.bot.handle_update(self.update("miss"), now=self.now + timedelta(seconds=5), webhook_secret="synthetic-secret")
         self.assertTrue(result["accepted"])
         self.assertEqual(result["status"], "MISS")
 
