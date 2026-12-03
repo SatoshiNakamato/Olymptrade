@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
@@ -41,8 +41,9 @@ def parse_timestamp(value):
     return parsed.astimezone(timezone.utc)
 
 
-def get_quotes(now=None, max_age_seconds=5.0):
-    """Return {bid, ask, spread, server_ts}; reject quotes older than max_age."""
+def get_quotes(now=None, max_age_seconds=None, cadence_recorder=None):
+    """Return {bid, ask, spread, server_ts}; measured cadence sets the age limit."""
+
     payload = _request_json(f"{API_ROOT}/{SYMBOL}")
     try:
         bid, ask = float(payload["bid"]), float(payload["ask"])
@@ -53,10 +54,14 @@ def get_quotes(now=None, max_age_seconds=5.0):
     if current.tzinfo is None:
         raise MarketDataError("now must be timezone-aware")
     age = (current.astimezone(timezone.utc) - server_ts).total_seconds()
+    threshold = float(max_age_seconds) if max_age_seconds is not None else 5.0
+    if cadence_recorder is not None:
+        threshold = cadence_recorder.record(server_ts)
     if not (math.isfinite(bid) and math.isfinite(ask) and bid > 0 and ask >= bid):
         raise MarketDataError("Invalid bid/ask values")
-    if age < 0 or age > float(max_age_seconds):
-        raise MarketDataError(f"Rejected stale Biquote quote age={age:.3f}s threshold={max_age_seconds:.3f}s")
+    if age < 0 or age > threshold:
+        logging.warning("BIQUOTE_QUOTE_REJECTED age_seconds=%.3f threshold_seconds=%.3f source=BIQUOTE", age, threshold)
+        raise MarketDataError(f"Rejected stale Biquote quote age={age:.3f}s threshold={threshold:.3f}s")
     return {"bid": bid, "ask": ask, "spread": ask - bid, "server_ts": server_ts,
             "age_seconds": age, "source": "BIQUOTE_PROXY"}
 
