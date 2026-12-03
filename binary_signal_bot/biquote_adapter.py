@@ -51,7 +51,7 @@ def get_quotes(now=None, max_age_seconds=None, cadence_recorder=None):
     payload = _request_json(f"{API_ROOT}/{SYMBOL}")
     try:
         bid, ask = float(payload["bid"]), float(payload["ask"])
-        server_ts = parse_timestamp(payload.get("timestamp") or payload.get("lastQuoteAt"))
+        server_ts = parse_timestamp(payload.get("lastQuoteAt") or payload.get("timestamp"))
     except (KeyError, TypeError, ValueError) as exc:
         raise MarketDataError(f"Invalid Biquote quote contract: {exc}") from None
     current = now or datetime.now(timezone.utc)
@@ -66,8 +66,16 @@ def get_quotes(now=None, max_age_seconds=None, cadence_recorder=None):
     if age < 0 or age > threshold:
         logging.warning("BIQUOTE_QUOTE_REJECTED age_seconds=%.3f threshold_seconds=%.3f source=BIQUOTE", age, threshold)
         raise MarketDataError(f"Rejected stale Biquote quote age={age:.3f}s threshold={threshold:.3f}s")
-    return {"bid": bid, "ask": ask, "spread": ask - bid, "server_ts": server_ts,
-            "age_seconds": age, "source": "BIQUOTE_PROXY"}
+    spread = ask - bid
+    spread_pips = spread / float(CONFIG["pip"])
+    spread_limit = float(BIQUOTE_CONFIG["spread_proxy_threshold_pips"])
+    if spread_pips > spread_limit:
+        logging.warning("BIQUOTE_SPREAD_PROXY_REJECTED spread_pips=%.3f threshold_pips=%.3f source=BIQUOTE_PROXY", spread_pips, spread_limit)
+        raise MarketDataError(f"Biquote spread proxy {spread_pips:.3f} pips exceeds {spread_limit:.3f} pips")
+    return {"bid": bid, "ask": ask, "spread": spread, "spread_pips": spread_pips,
+            "broker_spread_pips": None, "spread_mode": "BIQUOTE_PROXY",
+            "spread_proxy": True, "server_ts": server_ts,
+            "age_seconds": age, "source": "BIQUOTE"}
 
 
 def get_candles(pair="EUR/USD", tf="M5", count=288, completed_only=True, now=None):
