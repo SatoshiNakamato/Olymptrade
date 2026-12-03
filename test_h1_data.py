@@ -127,6 +127,18 @@ class H1ProviderContractTests(unittest.TestCase):
                 validator.require_arming(massive_rows(), rows,
                     now=start + timedelta(days=19), integration=True)
 
+    def test_massive_startup_probe_rejects_undeclared_plan_tier(self):
+        with patch.dict("os.environ", {"MASSIVE_PLAN_TIER": "UNDECLARED"}):
+            with self.assertRaisesRegex(H1FeedError, "plan tier is missing or insufficient"):
+                fetch_massive_h1("test", now=BASE + timedelta(days=20))
+
+    def test_massive_startup_probe_rejects_delayed_plan_response(self):
+        with patch.dict("os.environ", {"MASSIVE_PLAN_TIER": "CURRENCIES_STARTER"}):
+            with patch("binary_signal_bot.h1_data._massive_request",
+                       return_value={"status": "DELAYED", "results": []}):
+                with self.assertRaisesRegex(H1FeedError, "real-time entitlement probe failed"):
+                    fetch_massive_h1("test", now=BASE + timedelta(days=20))
+
     def test_provider_b_down_blocks_arming(self):
         with patch("binary_signal_bot.h1_data.fetch_massive_h1", side_effect=H1FeedError("provider down")):
             with self.assertRaisesRegex(H1FeedError, "provider down"):
