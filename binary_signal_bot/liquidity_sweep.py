@@ -76,9 +76,9 @@ def _closed(rows, interval_minutes, now):
 def adr20(d1):
     """Mean high-low range in pips across 20 completed days, excluding today."""
     rows = _closed(d1, 1440, max((_aware(x["datetime"]) for x in d1), default=datetime.now(UTC)) + timedelta(days=1))
-    if len(rows) < 21:
+    if len(rows) < 20:
         return None
-    sample = rows[-21:-1]
+    sample = rows[-20:]
     return fmean((float(x["high"]) - float(x["low"])) / PIP for x in sample)
 
 
@@ -148,6 +148,47 @@ def session_block(now):
                 second=0, microsecond=0)}
     return None
 
+
+
+def atr14_filter(m5):
+    """Require latest ATR(14) >= its 20-value SMA; closed M5 candles only."""
+    if len(m5) < 35:
+        return False, None, None
+    true_ranges = []
+    previous_close = float(m5[0]["close"])
+    for row in m5[1:]:
+        high, low = float(row["high"]), float(row["low"])
+        true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+        previous_close = float(row["close"])
+    atrs = []
+    for i in range(13, len(true_ranges)):
+        atrs.append(fmean(true_ranges[i - 13:i + 1]))
+    if len(atrs) < 20:
+        return False, None, None
+    baseline = fmean(atrs[-20:])
+    latest = atrs[-1]
+    return latest >= baseline, latest, baseline
+
+
+def compression_gate(m5, d1, now):
+    """Winter: 60m compression <=0.35 ADR20; summer: prior-day range <=0.35 ADR20."""
+    now = _aware(now)
+    summer = bool(now.astimezone(LONDON).dst())
+    adr = adr20(d1)
+    if adr is None or adr <= 0:
+        return False, None, None
+    if summer:
+        completed = _closed(d1, 1440, max((_aware(x["datetime"]) for x in d1),
+                                          default=now) + timedelta(days=1))
+        if not completed:
+            return False, None, adr
+        rng = (float(completed[-1]["high"]) - float(completed[-1]["low"])) / PIP
+    else:
+        comp = compression_range(m5, now, summer=False)
+        if comp is None:
+            return False, None, adr
+        rng = (comp["high"] - comp["low"]) / PIP
+    return rng <= 0.35 * adr, rng, adr
 
 def h1_bias(h1):
     """H1 EMA50/EMA200 separation >=3 pips; price must be on correct side."""
@@ -278,6 +319,12 @@ def evaluate(m5, h1, d1, quote, now, state=None):
     block = session_block(now)
     if not block or block["name"] == "NY_BLACKOUT":
         return {"action": "WAIT", "reason": "Outside session or inside NY blackout"}
+    atr_ok, atr_value, atr_average = atr14_filter(bars)
+    if not atr_ok:
+        return {"action": "WAIT", "reason": "M5 ATR14 is below its 20-value average or history is insufficient"}
+    compression_ok, compression_pips, adr = compression_gate(bars, d1, now)
+    if not compression_ok:
+        return {"action": "WAIT", "reason": "Compression gate failed or required range/ADR20 data is missing"}
     bias = h1_bias(h1)
     if bias not in {"CALL", "PUT"}:
         return {"action": "WAIT", "reason": "H1 EMA50/EMA200 bias is flat or unavailable"}
@@ -306,7 +353,8 @@ def evaluate(m5, h1, d1, quote, now, state=None):
         return {"action": bias, "symbol": "EUR/USD", "strategy": STRATEGY_NAME,
                 "alert_type": "FIRE", "rung": level["rung"], "level": level["level"],
                 "reference_price": float(confirm_bar["close"]), "fill_price": fill,
-                "spread_pips": spread, "slippage_pips": slippage,
+                "spread_pips": spread, "slippage_pips": slippage, "atr14": atr_value,
+                "atr14_sma20": atr_average, "compression_pips": compression_pips, "adr20_pips": adr,
                 "confirmation_close": confirm_close.isoformat(),
                 "target_expiry": (confirm_close + timedelta(seconds=TARGET_SECONDS)).isoformat(),
                 "entry_status": validity, "block": block["name"],
