@@ -1,23 +1,123 @@
 {
   "symbol": "EUR/USD",
   "pip": 0.0001,
-  "timeframes": {"execution_minutes": 5, "bias_minutes": 60, "level_minutes": 1440},
-  "expiry": {"target_seconds": 600, "round_to_seconds": 60, "alignment_tolerance_seconds": 30},
-  "entry_validity": {"green_seconds": 60, "hard_cut_seconds": 90, "cut_at_next_m5_close": true},
-  "prices": {"max_slippage_pips": 2.0, "max_spread_pips": 1.2, "slippage_spread_rule": "skip_only_if_both_exceeded"},
-  "compression": {"winter_ist_start": "11:30:00", "winter_ist_end": "12:29:59", "minimum_closed_m5_bars": 10, "adr_fraction": 0.35, "summer_uses_prior_day_range": true, "summer_timezone": "Europe/London"},
-  "asian_range": {"timezone": "Europe/London", "start": "00:00:00", "end": "06:59:59", "requires_independent_24h_feed": true},
-  "levels": {"priority": ["PRIOR_DAY", "COMPRESSION", "ASIAN"], "maximum_distance_pips": 25.0, "first_sweep_scope": "same_block"},
-  "sweep": {"minimum_wick_pips": 1.0, "minimum_body_pips": 2.0, "minimum_close_reentry_fraction": 0.30},
-  "engulf": {"minimum_confirmation_body_pips": 3.0, "minimum_body_range_fraction": 0.5, "allow_equal_boundaries": true},
+  "timeframes": {
+    "execution_minutes": 5,
+    "bias_minutes": 60,
+    "level_minutes": 1440
+  },
+  "expiry": {
+    "target_seconds": 600,
+    "round_to_seconds": 60,
+    "alignment_tolerance_seconds": 30
+  },
+  "entry_validity": {
+    "green_seconds": 60,
+    "hard_cut_seconds": 90,
+    "cut_at_next_m5_close": true
+  },
+  "prices": {
+    "max_slippage_pips": 2,
+    "max_spread_pips": 1.2,
+    "slippage_spread_rule": "skip_only_if_both_exceeded"
+  },
+  "compression": {
+    "winter_ist_start": "11:30:00",
+    "winter_ist_end": "12:29:59",
+    "minimum_closed_m5_bars": 10,
+    "adr_fraction": 0.35,
+    "summer_uses_prior_day_range": true,
+    "summer_timezone": "Europe/London"
+  },
+  "asian_range": {
+    "timezone": "Europe/London",
+    "start": "00:00:00",
+    "end": "06:59:59",
+    "requires_independent_24h_feed": true
+  },
+  "levels": {
+    "priority": [
+      "PRIOR_DAY",
+      "COMPRESSION",
+      "ASIAN"
+    ],
+    "maximum_distance_pips": 25,
+    "first_sweep_scope": "same_block"
+  },
+  "sweep": {
+    "minimum_wick_pips": 1,
+    "minimum_body_pips": 2,
+    "minimum_close_reentry_fraction": 0.3
+  },
+  "engulf": {
+    "minimum_confirmation_body_pips": 3,
+    "minimum_body_range_fraction": 0.5,
+    "allow_equal_boundaries": true
+  },
   "sessions": {
-    "london": {"timezone": "Europe/London", "start": "07:00", "end": "10:00", "arm_first_minutes": 90},
-    "new_york": {"timezone": "America/New_York", "start": "07:30", "end": "10:00", "blackout_start_minutes": 45, "blackout_end_minutes": 75, "arm_first_minutes": 90},
+    "london": {
+      "timezone": "Europe/London",
+      "start": "07:00",
+      "end": "10:00",
+      "arm_first_minutes": 90
+    },
+    "new_york": {
+      "timezone": "America/New_York",
+      "start": "07:30",
+      "end": "10:00",
+      "blackout_start_minutes": 45,
+      "blackout_end_minutes": 75,
+      "arm_first_minutes": 90
+    },
     "expiry_grace_after_block_minutes": 5,
     "hard_stop": "NEW_YORK_BLOCK_END",
-    "dst_warning_dates_2026": ["2026-03-08", "2026-03-29", "2026-10-25", "2026-11-01"]
+    "dst_warning_dates_2026": [
+      "2026-03-08",
+      "2026-03-29",
+      "2026-10-25",
+      "2026-11-01"
+    ]
   },
-  "risk": {"maximum_placed_trades_per_day": 1, "maximum_misses_per_block": 2, "losses_before_stand_down": 2, "stand_down_trading_days": 2, "martingale": false},
-  "backtest": {"months": 12, "latency_seconds": 90, "slippage_pips": 0.5, "spread_min_pips": 1.0, "spread_max_pips": 1.5, "walk_forward_in_sample_fraction": 0.70},
-  "veto": {"enabled": false, "minimum_half_life_bars": 3, "maximum_half_life_bars": 12, "maximum_phi": 0.97, "minimum_probability_edge": 0.12}
+  "risk": {
+    "maximum_placed_trades_per_day": 1,
+    "maximum_misses_per_block": 2,
+    "losses_before_stand_down": 2,
+    "stand_down_trading_days": 2,
+    "martingale": false
+  },
+  "backtest": {
+    "months": 12,
+    "latency_seconds": 90,
+    "slippage_pips": 0.5,
+    "spread_min_pips": 1,
+    "spread_max_pips": 1.5,
+    "walk_forward_in_sample_fraction": 0.7
+  },
+  "veto": {
+    "enabled": false,
+    "minimum_half_life_bars": 3,
+    "maximum_half_life_bars": 12,
+    "maximum_phi": 0.97,
+    "minimum_probability_edge": 0.12
+  },
+  "atr": {
+    "period": 14,
+    "sma_period": 20,
+    "minimum_ratio": 1
+  },
+  "h1_bias": {
+    "ema_fast": 50,
+    "ema_slow": 200,
+    "minimum_separation_pips": 3
+  },
+  "alerting": {
+    "repeat_sound_seconds": 15,
+    "amber_after_seconds": 60,
+    "hard_cut_seconds": 90,
+    "maximum_misses_per_block": 2
+  },
+  "deployment": {
+    "silent_test_mode": true,
+    "live_activation": false
+  }
 }
