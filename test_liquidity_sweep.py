@@ -73,9 +73,9 @@ class LiquiditySweepTests(unittest.TestCase):
         self.assertEqual(session_block(october)["name"], "NEW_YORK")
 
     def test_new_york_blackout_boundaries_are_start_inclusive_end_exclusive(self):
-        start = datetime(2026, 1, 15, 12, 15, tzinfo=UTC)  # 08:15 NY
-        end = datetime(2026, 1, 15, 12, 45, tzinfo=UTC)    # 08:45 NY
-        inside = datetime(2026, 1, 15, 12, 30, tzinfo=UTC)
+        start = datetime(2026, 1, 15, 13, 15, tzinfo=UTC)  # 08:15 NY
+        end = datetime(2026, 1, 15, 13, 45, tzinfo=UTC)    # 08:45 NY
+        inside = datetime(2026, 1, 15, 13, 30, tzinfo=UTC)
         self.assertEqual(session_block(start)["name"], "NY_BLACKOUT")
         self.assertEqual(session_block(inside)["name"], "NY_BLACKOUT")
         self.assertEqual(session_block(end)["name"], "NEW_YORK")
