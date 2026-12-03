@@ -6,6 +6,7 @@ import math
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -17,6 +18,7 @@ H1_CONFIG = CONFIG["data_sources"]["h1"]
 PIP = float(CONFIG["pip"])
 MASSIVE_ROOT = "https://api.massive.com"
 TICKER = H1_CONFIG["ticker"]
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 class H1FeedError(RuntimeError):
@@ -64,6 +66,26 @@ def _massive_request(api_key, start, end, timeout=12):
     return payload
 
 
+def _fx_market_open(stamp):
+    local = stamp.astimezone(NEW_YORK)
+    if local.weekday() < 4:
+        return True
+    if local.weekday() == 4:
+        return local.hour < 17
+    if local.weekday() == 6:
+        return local.hour >= 17
+    return False
+
+
+def _validate_h1_continuity(rows):
+    """Reject missing H1 buckets during the FX week; weekend closure is not zero-filled."""
+    for previous, current in zip(rows, rows[1:]):
+        expected = previous["datetime"] + timedelta(hours=1)
+        while expected < current["datetime"]:
+            if _fx_market_open(expected):
+                raise H1FeedError(f"Missing Massive H1 bucket during FX market hours at {expected.isoformat()}")
+
+
 def fetch_massive_h1(api_key=None, now=None, minimum_bars=None, lookback_days=None):
     """Fetch a reproducible full H1 series from Massive; no Biquote splicing."""
     minimum_bars = int(minimum_bars if minimum_bars is not None else H1_CONFIG["provider_bars_minimum"])
@@ -99,6 +121,7 @@ def fetch_massive_h1(api_key=None, now=None, minimum_bars=None, lookback_days=No
         seen.add(stamp)
         rows.append({"datetime": stamp, **values, "complete": True, "source": "MASSIVE"})
     rows.sort(key=lambda row: row["datetime"])
+    _validate_h1_continuity(rows)
     if len(rows) < int(minimum_bars):
         raise H1FeedError(f"Massive supplied {len(rows)} completed H1 bars; need {minimum_bars}")
     return rows
