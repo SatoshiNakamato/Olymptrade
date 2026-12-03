@@ -75,7 +75,7 @@ def _closed(rows, interval_minutes, now):
 
 def adr20(d1):
     """Mean high-low range in pips across 20 completed days, excluding today."""
-    rows = _closed(d1, 1440, datetime.now(UTC))
+    rows = _closed(d1, 1440, max((_aware(x["datetime"]) for x in d1), default=datetime.now(UTC)) + timedelta(days=1))
     if len(rows) < 21:
         return None
     sample = rows[-21:-1]
@@ -129,14 +129,14 @@ def session_block(now):
     now = _aware(now)
     uk = now.astimezone(LONDON)
     ny = now.astimezone(NEW_YORK)
-    uk_start = time(7, 30) if uk.dst() else time(8, 30)  # 11:30/12:30 IST
-    uk_end = time(10, 30) if uk.dst() else time(11, 30)
+    uk_start = time(7, 0)  # 11:30 IST in summer; 12:30 IST in winter
+    uk_end = time(10, 0)  # 14:30 IST in summer; 15:30 IST in winter
     if uk.weekday() < 5 and uk_start <= uk.time().replace(tzinfo=None) < uk_end:
         return {"name": "LONDON", "start": uk.replace(hour=uk_start.hour, minute=uk_start.minute,
                 second=0, microsecond=0), "end": uk.replace(hour=uk_end.hour, minute=uk_end.minute,
                 second=0, microsecond=0)}
-    ny_start = time(8, 0) if ny.dst() else time(9, 0)  # 17:00/18:00 IST
-    ny_end = time(10, 30) if ny.dst() else time(11, 30)
+    ny_start = time(7, 30)  # 17:00 IST in US summer; 18:00 IST in US winter
+    ny_end = time(10, 0)  # 19:30 IST in US summer; 20:30 IST in US winter
     if ny.weekday() < 5 and ny_start <= ny.time().replace(tzinfo=None) < ny_end:
         # Blackout is first 15m after NY start? The specified blackout is middle 30m.
         blackout_start = (datetime.combine(ny.date(), ny_start) + timedelta(minutes=45)).time()
@@ -151,7 +151,7 @@ def session_block(now):
 
 def h1_bias(h1):
     """H1 EMA50/EMA200 separation >=3 pips; price must be on correct side."""
-    rows = _closed(h1, 60, datetime.now(UTC))
+    rows = _closed(h1, 60, max((_aware(x["datetime"]) for x in h1), default=datetime.now(UTC)) + timedelta(hours=1))
     closes = [float(x["close"]) for x in rows]
     if len(closes) < 200:
         return "UNKNOWN"
@@ -203,13 +203,16 @@ def engulfing(sweep_candle, confirm_candle, direction):
             and float(confirm_candle["close"]) <= float(sweep_candle["open"]))
 
 
-def choose_levels(d1, m5, now, current_price, summer=None):
+def choose_levels(d1, m5, now, current_price, summer=None, exclude_latest=0):
     """Priority: previous-day extreme, compression, Asian extreme."""
     d1c = _closed(d1, 1440, now)
     if not d1c:
         return []
     prev = d1c[-1]
     today = _today_rows(m5, now)
+    if exclude_latest:
+        excluded = { _aware(x["datetime"]) for x in m5[-exclude_latest:] }
+        today = [x for x in today if _aware(x["datetime"]) not in excluded]
     comp = compression_range(m5, now, summer)
     asian = asian_range(m5)
     candidates = [
@@ -279,7 +282,7 @@ def evaluate(m5, h1, d1, quote, now, state=None):
     if bias not in {"CALL", "PUT"}:
         return {"action": "WAIT", "reason": "H1 EMA50/EMA200 bias is flat or unavailable"}
     current = (bid + ask) / 2
-    levels = choose_levels(d1, bars, now, current)
+    levels = choose_levels(d1, bars, now, current, exclude_latest=2)
     levels = [x for x in levels if x["direction"] == bias]
     if not levels:
         return {"action": "WAIT", "reason": "No valid unswept level within 25 pips in H1 bias"}
