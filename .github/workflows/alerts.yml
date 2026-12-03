@@ -25,7 +25,7 @@ jobs:
       - name: Compile repository Python files
         run: python -m compileall -q .
       - name: Test EUR/USD binary strategy, email and state handling
-        run: python -m unittest -v test_binary_signal_bot.py test_eurusd_data_integrity.py test_liquidity_sweep.py
+        run: python -m unittest -v test_binary_signal_bot.py test_eurusd_data_integrity.py test_liquidity_sweep.py test_liquidity_sweep_runtime.py
       - name: Send explicitly requested test email (never starts a scanner)
         if: github.event_name == 'workflow_dispatch' && inputs.send_test_email
         env:
