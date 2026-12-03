@@ -96,7 +96,7 @@ class TelegramAckTransport:
             "payload": payload, "sent_at": sent_epoch,
             "chat_id": message["chat"]["id"], "message_id": message["message_id"],
             "status": "PENDING", "last_repeat_at": sent_epoch,
-            "repeat_count": 0, "amber_sent": False, "callback_ids": [],
+            "repeat_count": 0, "amber_sent": False, "callback_ids": [], "repeat_message_ids": [],
         }
         self._write(data)
         return message
@@ -139,7 +139,8 @@ class TelegramAckTransport:
             self._answer_callback(callback_id, "Alert expired — do not trade")
             return {"accepted": False, "reason": "callback_expired"}
         message = query.get("message") or {}
-        if str((message.get("chat") or {}).get("id", "")) != str(fire["chat_id"]) or int(message.get("message_id", -1)) != int(fire["message_id"]):
+        valid_message_ids = [int(fire["message_id"])] + [int(value) for value in fire.get("repeat_message_ids", [])]
+        if str((message.get("chat") or {}).get("id", "")) != str(fire["chat_id"]) or int(message.get("message_id", -1)) not in valid_message_ids:
             self._answer_callback(callback_id, "Invalid alert message")
             return {"accepted": False, "reason": "message_mismatch"}
         fire["status"] = "ACK" if action == "ack" else "MISS"
@@ -192,7 +193,7 @@ class TelegramAckTransport:
             self._edit_original(fire, self._fire_text(fire["payload"], amber=True))
             fire["amber_sent"] = True
         if current.timestamp() - float(fire["last_repeat_at"]) >= 15:
-            self._api("sendMessage", {
+            repeated = self._api("sendMessage", {
                 "chat_id": fire["chat_id"],
                 "text": self._fire_text(fire["payload"], amber=elapsed >= 60),
                 "reply_markup": {"inline_keyboard": [[
@@ -201,6 +202,7 @@ class TelegramAckTransport:
                 ]]},
                 "disable_notification": False,
             })
+            fire.setdefault("repeat_message_ids", []).append(repeated["message_id"])
             fire["last_repeat_at"] = current.timestamp()
             fire["repeat_count"] += 1
         self._write(state)
