@@ -1,0 +1,124 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+from binary_signal_bot.h1_data import (
+    DailyH1Validator, H1FeedError, aggregate_biquote_m5_to_h1,
+    compare_h1_feeds, fetch_massive_h1, load_verified_h1,
+)
+
+UTC = timezone.utc
+BASE = datetime(2026, 11, 30, 0, 0, tzinfo=UTC)
+
+
+def massive_rows(count=250):
+    rows = []
+    for i in range(count):
+        stamp = BASE + timedelta(hours=i)
+        price = 1.1000 + i * 0.00001
+        rows.append({"datetime": stamp, "open": price, "high": price + 0.0002,
+                     "low": price - 0.0002, "close": price + 0.00005,
+                     "complete": True, "source": "MASSIVE"})
+    return rows
+
+
+def m5_rows(hours=24, shift=0.0):
+    rows = []
+    start = BASE + timedelta(hours=250-hours)
+    for hour in range(hours):
+        stamp = start + timedelta(hours=hour)
+        # Four completed M5 candles per hour are enough to test aggregation.
+        for minute in (0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55):
+            p = 1.1000 + ((stamp - BASE).total_seconds() / 3600) * 0.00001 + shift
+            rows.append({"datetime": stamp + timedelta(minutes=minute),
+                         "open": p, "high": p + 0.0002,
+                         "low": p - 0.0002, "close": p + 0.00005,
+                         "complete": True})
+    return rows
+
+
+class H1ProviderContractTests(unittest.TestCase):
+    def test_weekend_hours_are_skipped_not_zero_filled(self):
+        friday = datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
+        rows = []
+        for stamp in (friday, friday + timedelta(minutes=5),
+                      datetime(2026, 11, 29, 22, 0, tzinfo=UTC),
+                      datetime(2026, 11, 29, 22, 5, tzinfo=UTC),
+                      datetime(2026, 11, 29, 23, 0, tzinfo=UTC)):
+            rows.append({"datetime": stamp, "open": 1.1, "high": 1.101,
+                         "low": 1.099, "close": 1.1005})
+        built = aggregate_biquote_m5_to_h1(rows)
+        stamps = [x["datetime"] for x in built]
+        self.assertEqual(stamps, [friday.replace(minute=0), datetime(2026, 11, 29, 22, 0, tzinfo=UTC)])
+        self.assertNotIn(datetime(2026, 11, 28, 12, 0, tzinfo=UTC), stamps)
+
+    def test_arming_blocked_below_200_h1_bars(self):
+        with tempfile.TemporaryDirectory() as folder:
+            validator = DailyH1Validator(folder + "/state.json")
+            with self.assertRaisesRegex(H1FeedError, "at least 200"):
+                validator.require_arming(massive_rows(199), m5_rows())
+
+    def test_arming_blocked_when_overlap_has_fewer_than_20_buckets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            validator = DailyH1Validator(folder + "/state.json")
+            with self.assertRaisesRegex(H1FeedError, "Only .*overlap"):
+                validator.require_arming(massive_rows(), m5_rows(19), now=BASE + timedelta(days=20), integration=True)
+
+    def test_arming_blocked_on_1_6_pip_mean_difference(self):
+        with tempfile.TemporaryDirectory() as folder:
+            validator = DailyH1Validator(folder + "/state.json")
+            # All 24 overlap buckets differ by 1.6 pips in close/high/low.
+            shifted = m5_rows(24, shift=0.00016)
+            with self.assertRaisesRegex(H1FeedError, "mean absolute difference"):
+                validator.require_arming(massive_rows(), shifted, now=BASE + timedelta(days=20), integration=True)
+
+    def test_arming_blocked_on_single_3_1_pip_outlier(self):
+        rows = m5_rows(24)
+        # Alter every M5 bar in one hour, shifting the resulting H/L/C by 3.1 pips.
+        target = rows[-12:]
+        for row in target:
+            for key in ("open", "high", "low", "close"):
+                row[key] += 0.00031
+        with self.assertRaisesRegex(H1FeedError, "single-bucket difference"):
+            compare_h1_feeds(massive_rows(), rows)
+
+    def test_provider_b_down_blocks_arming(self):
+        with patch("binary_signal_bot.h1_data.fetch_massive_h1", side_effect=H1FeedError("provider down")):
+            with self.assertRaisesRegex(H1FeedError, "provider down"):
+                load_verified_h1(api_key="test", state_path="/tmp/not-used.json",
+                                 now=BASE + timedelta(days=20), biquote_m5=m5_rows())
+
+    def test_identical_historical_fetches_produce_identical_h1_series(self):
+        results = []
+        for i in range(250):
+            stamp = int((BASE + timedelta(hours=i)).timestamp() * 1000)
+            price = 1.1 + i * 0.00001
+            results.append({"t": stamp, "o": price, "h": price + .0002,
+                            "l": price - .0002, "c": price + .00005})
+        payload = {"status": "OK", "results": results}
+        now = BASE + timedelta(hours=251)
+        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
+            first = fetch_massive_h1("test", now=now)
+        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
+            second = fetch_massive_h1("test", now=now)
+        self.assertEqual(first, second)
+
+    def test_daily_revalidation_breach_suspends_until_human_clearance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            validator = DailyH1Validator(folder + "/state.json")
+            day1 = BASE + timedelta(days=20)
+            validator.require_arming(massive_rows(), m5_rows(), now=day1, integration=True)
+            with self.assertRaises(H1FeedError):
+                validator.require_arming(massive_rows(), m5_rows(24, shift=.0002),
+                                         now=day1 + timedelta(days=1))
+            with self.assertRaisesRegex(H1FeedError, "suspended"):
+                validator.require_arming(massive_rows(), m5_rows(),
+                                         now=day1 + timedelta(days=2))
+            validator.clear_suspension("Reviewed vendor feed divergence")
+            validator.require_arming(massive_rows(), m5_rows(),
+                                     now=day1 + timedelta(days=2), integration=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
