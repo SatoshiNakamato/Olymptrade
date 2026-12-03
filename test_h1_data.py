@@ -89,7 +89,7 @@ class H1ProviderContractTests(unittest.TestCase):
                 load_verified_h1(api_key="test", state_path="/tmp/not-used.json",
                                  now=BASE + timedelta(days=20), biquote_m5=m5_rows())
 
-    def test_identical_historical_fetches_produce_identical_h1_series(self):
+    def test_identical_historical_fetches_produce_identical_h1_series_and_ema_bias(self):
         results = []
         for i in range(250):
             stamp = int((BASE + timedelta(hours=i)).timestamp() * 1000)
@@ -103,6 +103,8 @@ class H1ProviderContractTests(unittest.TestCase):
         with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
             second = fetch_massive_h1("test", now=now)
         self.assertEqual(first, second)
+        from binary_signal_bot.liquidity_sweep import h1_bias
+        self.assertEqual(h1_bias(first, now), h1_bias(second, now))
 
     def test_daily_revalidation_breach_suspends_until_human_clearance(self):
         with tempfile.TemporaryDirectory() as folder:
