@@ -83,6 +83,23 @@ class H1ProviderContractTests(unittest.TestCase):
         with self.assertRaisesRegex(H1FeedError, "single-bucket difference"):
             compare_h1_feeds(massive_rows(), rows)
 
+    def test_massive_timestamps_are_utc_epoch_milliseconds_aligned_to_exact_hour(self):
+        now = BASE + timedelta(hours=251)
+        payload = {"status": "OK", "results": [{"t": int((BASE + timedelta(hours=i)).timestamp() * 1000),
+            "o": 1.1, "h": 1.101, "l": 1.099, "c": 1.1005} for i in range(250)]}
+        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
+            rows = fetch_massive_h1("test", now=now)
+        self.assertTrue(all(row["datetime"].tzinfo == UTC and row["datetime"].minute == 0
+                            and row["datetime"].second == 0 for row in rows))
+        payload["results"][0]["t"] += 30 * 60 * 1000
+        with patch("binary_signal_bot.h1_data._massive_request", return_value=payload):
+            with self.assertRaisesRegex(H1FeedError, "UTC epoch time aligned exactly"):
+                fetch_massive_h1("test", now=now)
+
+    def test_signed_bias_rejects_constant_bid_mid_offset(self):
+        with self.assertRaisesRegex(H1FeedError, "signed feed bias"):
+            compare_h1_feeds(massive_rows(), m5_rows(24, shift=0.00011))
+
     def test_provider_b_down_blocks_arming(self):
         with patch("binary_signal_bot.h1_data.fetch_massive_h1", side_effect=H1FeedError("provider down")):
             with self.assertRaisesRegex(H1FeedError, "provider down"):
