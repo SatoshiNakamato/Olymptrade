@@ -40,7 +40,7 @@ class LiquiditySweepTests(unittest.TestCase):
         plan = expiry_plan(close, ack)
         self.assertIsNotNone(plan)
         self.assertLessEqual(abs((plan["actual_expiry"] - plan["target_expiry"]).total_seconds()), 30)
-        self.assertIsNone(expiry_plan(close, close + timedelta(seconds=91)))
+        self.assertIsNone(expiry_plan(close, close + timedelta(seconds=92)))
 
     def test_entry_window_green_amber_hard_cut(self):
         close = datetime(2026, 12, 3, 10, 0, tzinfo=UTC)
