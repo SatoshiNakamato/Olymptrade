@@ -70,7 +70,7 @@ class H1ProviderContractTests(unittest.TestCase):
             validator = DailyH1Validator(folder + "/state.json")
             # All 24 overlap buckets differ by 1.6 pips in close/high/low.
             shifted = m5_rows(24, shift=0.00016)
-            with self.assertRaisesRegex(H1FeedError, "mean absolute difference"):
+            with self.assertRaisesRegex(H1FeedError, "signed feed bias|cross-feed MAD"):
                 validator.require_arming(massive_rows(), shifted, now=BASE + timedelta(days=20), integration=True)
 
     def test_arming_blocked_on_single_3_1_pip_outlier(self):
