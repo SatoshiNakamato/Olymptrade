@@ -133,7 +133,8 @@
       "quote_cadence_p95_multiplier": 1.5,
       "minimum_completed_m5_bars": 240,
       "minimum_completed_d1_bars": 25,
-      "quote_cadence_minimum_intervals": 100
+      "quote_cadence_minimum_intervals": 100,
+      "spread_proxy_threshold_pips": 0.8
     },
     "h1": {
       "provider": "MASSIVE",
