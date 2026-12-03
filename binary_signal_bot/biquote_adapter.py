@@ -159,6 +159,29 @@ class QuoteCadenceRecorder:
         self.path.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
         return self.threshold(data, stamp)
 
+    def summary(self, now=None):
+        """Return auditable observation count, p95 cadence and derived freshness threshold."""
+        if not self.path.exists():
+            data = {"timestamps": [], "intervals": []}
+        else:
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = {"timestamps": [], "intervals": []}
+        current = now or datetime.now(timezone.utc)
+        cutoff = current.timestamp() - self.observation_days * 86400
+        samples = sorted(float(item["seconds"]) for item in data.get("intervals", [])
+                         if parse_timestamp(item["at"]).timestamp() >= cutoff)
+        p95 = None
+        if samples:
+            p95 = samples[min(len(samples) - 1, math.ceil(0.95 * len(samples)) - 1)]
+        return {"observation_days": self.observation_days,
+                "interval_count": len(samples), "required_intervals": self.minimum_intervals,
+                "p95_seconds": p95,
+                "freshness_threshold_seconds": max(self.floor_seconds, p95 * self.multiplier)
+                    if p95 is not None and len(samples) >= self.minimum_intervals else self.floor_seconds,
+                "threshold_derived": len(samples) >= self.minimum_intervals}
+
     def threshold(self, data=None, now=None):
         if data is None:
             if not self.path.exists():
