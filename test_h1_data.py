@@ -100,6 +100,25 @@ class H1ProviderContractTests(unittest.TestCase):
         with self.assertRaisesRegex(H1FeedError, "signed feed bias"):
             compare_h1_feeds(massive_rows(), m5_rows(24, shift=0.00011))
 
+    def test_rolling_20_day_mad_drift_suspends_arming(self):
+        with tempfile.TemporaryDirectory() as folder:
+            validator = DailyH1Validator(folder + "/state.json")
+            rows = m5_rows(24)
+            # Alternating +1.2/-1.2 pip hourly offsets keep signed bias near zero
+            # while the mean absolute difference remains above the 1.0-pip drift limit.
+            for index, row in enumerate(rows):
+                hour_index = int((row["datetime"] - rows[0]["datetime"]).total_seconds() // 3600)
+                shift = 0.00012 if hour_index % 2 == 0 else -0.00012
+                for key in ("open", "high", "low", "close"):
+                    row[key] += shift
+            start = BASE + timedelta(days=20)
+            for day in range(19):
+                validator.require_arming(massive_rows(), rows,
+                    now=start + timedelta(days=day), integration=True)
+            with self.assertRaisesRegex(H1FeedError, "Rolling 20-day mean MAD"):
+                validator.require_arming(massive_rows(), rows,
+                    now=start + timedelta(days=19), integration=True)
+
     def test_provider_b_down_blocks_arming(self):
         with patch("binary_signal_bot.h1_data.fetch_massive_h1", side_effect=H1FeedError("provider down")):
             with self.assertRaisesRegex(H1FeedError, "provider down"):
