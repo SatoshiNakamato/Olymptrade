@@ -241,7 +241,7 @@ def sweep(candle, level, side):
                 and float(candle["close"]) < level)
     penetration = float(candle["high"]) - level
     return (penetration >= MIN_SWEEP_PIPS * PIP
-            and float(candle["close"]) <= float(candle["high"]) - 0.30 * span
+            and float(candle["close"]) <= float(candle["high"]) - MIN_CLOSE_REENTRY_FRACTION * span
             and float(candle["close"]) > level)
 
 
